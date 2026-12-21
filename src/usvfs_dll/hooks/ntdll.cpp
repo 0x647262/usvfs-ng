@@ -18,7 +18,7 @@
 #include "../maptracker.h"
 #include "../stringcast_boost.h"
 
-#include "file_information_utils.h"
+#include "hooks/file_information_utils.h"
 #include "sharedids.h"
 
 namespace ulog = usvfs::log;

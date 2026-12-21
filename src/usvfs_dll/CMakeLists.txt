@@ -30,7 +30,7 @@ target_sources(usvfs_dll
         ${PROJECT_SOURCE_DIR}/include/usvfs/usvfsparameters.h
 )
 target_link_libraries(usvfs_dll
-    PRIVATE shared thooklib usvfs_helper
+    PRIVATE usvfs_core shared usvfs_enum thooklib usvfs_helper
     Boost::thread spdlog::spdlog_header_only
     Shlwapi)
 target_compile_definitions(usvfs_dll PRIVATE BUILDING_USVFS_DLL)
