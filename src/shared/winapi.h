@@ -67,9 +67,11 @@ struct Result
 
   Result(Result&& reference)
       : valid(reference.valid), startupInfo(reference.startupInfo),
-        processInfo(reference.processInfo), errorCode(reference.errorCode)
+        processInfo(reference.processInfo), errorCode(reference.errorCode),
+        stdoutPipe(reference.stdoutPipe)
   {
-    reference.valid = false;
+    reference.valid      = false;
+    reference.stdoutPipe = INVALID_HANDLE_VALUE;
   }
 
   ~Result()
@@ -125,7 +127,8 @@ public:
         m_ThreadAttributes(reference.m_ThreadAttributes),
         m_InheritHandles(reference.m_InheritHandles),
         m_CreationFlags(std::move(reference.m_CreationFlags)),
-        m_Executed(reference.m_Executed)
+        m_Executed(reference.m_Executed),
+        m_StdoutPipe(reference.m_StdoutPipe)
   {
     // stringstream should be moveable but it seems it isn't on mingw
     m_CommandLine << reference.m_CommandLine.rdbuf();
@@ -197,16 +200,13 @@ public:
                          m_CurrentDirectory.length() > 0 ? m_CurrentDirectory.c_str()
                                                          : nullptr,
                          &result.startupInfo, &result.processInfo) == TRUE;
+    result.errorCode = result.valid ? NOERROR : GetLastError();
 
-    if (m_Stdout != INVALID_HANDLE_VALUE) {
-      // got to close the write end of pipes
+    if (m_StdoutPipe && result.startupInfo.hStdOutput != nullptr &&
+        result.startupInfo.hStdOutput != INVALID_HANDLE_VALUE) {
+      // Close the child's write end in the parent so reads observe EOF properly.
       CloseHandle(result.startupInfo.hStdOutput);
-    }
-
-    if (result.valid) {
-      result.errorCode = NOERROR;
-    } else {
-      result.errorCode = GetLastError();
+      result.startupInfo.hStdOutput = INVALID_HANDLE_VALUE;
     }
     return result;
   }
@@ -530,6 +530,10 @@ struct FileResult
  * @param pattern name pattern that needs to match
  * @return the list of files found
  */
+void quickFindFiles(LPCWSTR directoryName, LPCWSTR pattern,
+                    std::vector<uint8_t>& scratchBuf,
+                    std::vector<FileResult>& outResults);
+
 std::vector<FileResult> quickFindFiles(LPCWSTR directoryName, LPCWSTR pattern);
 
 /**

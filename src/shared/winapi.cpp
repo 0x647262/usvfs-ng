@@ -25,6 +25,8 @@ along with usvfs. If not, see <http://www.gnu.org/licenses/>.
 #include "stringcast.h"
 #include "stringutils.h"
 #include "unicodestring.h"
+#include <memory>
+#include <optional>
 
 namespace winapi::ansi
 {
@@ -384,51 +386,74 @@ std::wstring getSectionName(PVOID addressIn, HANDLE process)
   return std::wstring(L"unknown");
 }
 
-std::vector<FileResult> quickFindFiles(LPCWSTR directoryName, LPCWSTR pattern)
+void quickFindFiles(LPCWSTR directoryName, LPCWSTR pattern,
+                    std::vector<uint8_t>& scratchBuf,
+                    std::vector<FileResult>& outResults)
 {
-  std::vector<FileResult> result;
+  outResults.clear();
 
-  static const unsigned int BUFFER_SIZE = 1024;
+  static constexpr size_t kMinBufferSize = 65536;
+  if (scratchBuf.size() < kMinBufferSize) {
+    scratchBuf.resize(kMinBufferSize);
+  }
 
   HANDLE hdl = CreateFileW(directoryName, GENERIC_READ,
                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+  if (hdl == INVALID_HANDLE_VALUE) {
+    return;
+  }
 
   ON_BLOCK_EXIT([hdl]() {
     CloseHandle(hdl);
   });
 
-  uint8_t buffer[BUFFER_SIZE];
+  // Skip UnicodeString construction and let NTFS bypass wildcard matching for "*".
+  const bool isMatchAll =
+      (pattern == nullptr) || (pattern[0] == L'*' && pattern[1] == L'\0');
+  std::optional<usvfs::UnicodeString> searchPattern;
+  PUNICODE_STRING patternPtr = nullptr;
+  if (!isMatchAll) {
+    searchPattern.emplace(pattern);
+    patternPtr = static_cast<PUNICODE_STRING>(*searchPattern);
+  }
 
-  NTSTATUS res = STATUS_SUCCESS;  // status success
+  const ULONG bufferSize = static_cast<ULONG>(scratchBuf.size());
+  NTSTATUS res           = STATUS_SUCCESS;
   while (res == STATUS_SUCCESS) {
-    IO_STATUS_BLOCK status;
+    IO_STATUS_BLOCK status = {};
 
-    res = NtQueryDirectoryFile(
-        hdl, nullptr, nullptr, nullptr, &status, buffer, BUFFER_SIZE,
-        FileFullDirectoryInformation, FALSE,
-        static_cast<PUNICODE_STRING>(usvfs::UnicodeString(pattern)), FALSE);
-    if (res == STATUS_SUCCESS) {
-      FILE_FULL_DIR_INFORMATION* info =
-          reinterpret_cast<FILE_FULL_DIR_INFORMATION*>(buffer);
-      void* endPos = buffer + status.Information;
-      while (info < endPos) {
+    // FileDirectoryInformation returns smaller entries than
+    // FileFullDirectoryInformation because we only read FileName and FileAttributes.
+    res = NtQueryDirectoryFile(hdl, nullptr, nullptr, nullptr, &status,
+                               scratchBuf.data(), bufferSize, FileDirectoryInformation,
+                               FALSE, patternPtr, FALSE);
+    if (res == STATUS_SUCCESS && status.Information > 0) {
+      size_t offset = 0;
+      while (offset < status.Information) {
+        const auto* info = reinterpret_cast<const FILE_DIRECTORY_INFORMATION*>(
+            scratchBuf.data() + offset);
         FileResult file;
         file.fileName =
             std::wstring(info->FileName, info->FileNameLength / sizeof(wchar_t));
         file.attributes = info->FileAttributes;
 
-        result.push_back(file);
-        if (info->NextEntryOffset == 0) {
+        outResults.push_back(std::move(file));
+        if (info->NextEntryOffset == 0 ||
+            info->NextEntryOffset > status.Information - offset) {
           break;
-        } else {
-          info = reinterpret_cast<FILE_FULL_DIR_INFORMATION*>(
-              reinterpret_cast<uint8_t*>(info) + info->NextEntryOffset);
         }
+        offset += info->NextEntryOffset;
       }
     }
   }
+}
 
+std::vector<FileResult> quickFindFiles(LPCWSTR directoryName, LPCWSTR pattern)
+{
+  std::vector<uint8_t> scratchBuf;
+  std::vector<FileResult> result;
+  quickFindFiles(directoryName, pattern, scratchBuf, result);
   return result;
 }
 
@@ -475,6 +500,9 @@ std::wstring getWindowsBuildLab(bool ex)
                             KEY_READ, &hKey);
   if (res != ERROR_SUCCESS || !hKey)
     return L"Opening HKLM Windows NT\\CurrentVersion failed?!";
+  ON_BLOCK_EXIT([hKey]() {
+    RegCloseKey(hKey);
+  });
   WCHAR buf[200];
   DWORD size = static_cast<DWORD>(sizeof(buf));
   res        = RegQueryValueExW(hKey, ex ? L"BuildLabEx" : L"BuildLab", NULL, NULL,

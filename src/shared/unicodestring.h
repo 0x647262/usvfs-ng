@@ -20,6 +20,11 @@ along with usvfs. If not, see <http://www.gnu.org/licenses/>.
 */
 #pragma once
 
+#include <cstring>
+#include <string>
+#include <string_view>
+#include <vector>
+
 #include "ntdll_declarations.h"
 #include "windows_sane.h"
 
@@ -29,19 +34,19 @@ namespace usvfs
 {
 
 /**
- * @brief C++ wrapper for the windows UNICODE_STRING structure
+ * @brief C++ wrapper for the windows UNICODE_STRING structure with inline SSO
+ *        (zero heap allocation for typical Windows paths < 260 wchars).
  */
 class UnicodeString
 {
 public:
-  UnicodeString() : m_Buffer(1) { update(); }
+  static constexpr size_t kInlineCapacity = 260;
 
-  UnicodeString(const UnicodeString& other) : m_Buffer(other.m_Buffer) { update(); }
+  UnicodeString() noexcept { resetEmpty(); }
 
-  UnicodeString(UnicodeString&& other) : m_Buffer(std::move(other.m_Buffer))
-  {
-    update();
-  }
+  UnicodeString(const UnicodeString& other) { copyFrom(other); }
+
+  UnicodeString(UnicodeString&& other) noexcept { moveFrom(std::move(other)); }
 
   UnicodeString(const std::wstring& string);
   UnicodeString(LPCWSTR string, size_t length = std::string::npos);
@@ -50,15 +55,17 @@ public:
 
   UnicodeString& operator=(const UnicodeString& other)
   {
-    m_Buffer = other.m_Buffer;
-    update();
+    if (this != &other) {
+      copyFrom(other);
+    }
     return *this;
   }
 
-  UnicodeString& operator=(UnicodeString&& other)
+  UnicodeString& operator=(UnicodeString&& other) noexcept
   {
-    m_Buffer = std::move(other.m_Buffer);
-    update();
+    if (this != &other) {
+      moveFrom(std::move(other));
+    }
     return *this;
   }
 
@@ -66,30 +73,50 @@ public:
    * @brief convert to a WinNt Api-style unicode string. This is only valid as long
    *        as the string isn't modified
    */
-  explicit operator PUNICODE_STRING() { return &m_Data; }
+  explicit operator PUNICODE_STRING() noexcept { return &m_Data; }
 
   /**
    * @brief convert to a Win32 Api-style unicode string. This is only valid as long
    *        as the string isn't modified
    */
-  explicit operator LPCWSTR() const { return m_Data.Buffer; }
+  explicit operator LPCWSTR() const noexcept { return m_Data.Buffer; }
 
   /**
    * @return length of the string in 16-bit words (not including zero termination)
    */
-  size_t size() const { return m_Buffer.size() - 1; }
+  size_t size() const noexcept { return m_Size; }
 
-  wchar_t operator[](size_t pos) const { return m_Buffer[pos]; }
+  bool empty() const noexcept { return m_Size == 0; }
+
+  std::wstring_view view() const noexcept { return {m_Data.Buffer, m_Size}; }
+
+  wchar_t operator[](size_t pos) const noexcept { return data()[pos]; }
 
   UnicodeString& appendPath(PUNICODE_STRING path);
 
 private:
   friend struct ::std::formatter<UnicodeString, char>;
 
-  void update();
+  bool usingHeap() const noexcept { return !m_Heap.empty(); }
+  wchar_t* data() noexcept { return usingHeap() ? m_Heap.data() : m_Inline; }
+  const wchar_t* data() const noexcept { return usingHeap() ? m_Heap.data() : m_Inline; }
+  size_t capacity() const noexcept
+  {
+    return usingHeap() ? m_Heap.capacity() : kInlineCapacity;
+  }
 
-  UNICODE_STRING m_Data;
-  std::vector<wchar_t> m_Buffer;
+  void resetEmpty() noexcept;
+  void assignChars(const wchar_t* src, size_t length);
+  void copyFrom(const UnicodeString& other);
+  void moveFrom(UnicodeString&& other) noexcept;
+  void update() noexcept;
+
+  UNICODE_STRING m_Data{};
+  size_t m_Size{0};
+  // Intentionally uninitialized: every ctor/reset sets m_Inline[0] = L'\0'
+  // (avoids a 520-byte memset on every hot hook call).
+  wchar_t m_Inline[kInlineCapacity];
+  std::vector<wchar_t> m_Heap;
 };
 
 }  // namespace usvfs

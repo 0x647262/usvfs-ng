@@ -148,6 +148,90 @@ typedef struct _FILE_RENAME_INFORMATION
   WCHAR FileName[1];
 } FILE_RENAME_INFORMATION, *PFILE_RENAME_INFORMATION;
 
+#ifndef _USVFS_FILE_RENAME_INFORMATION_EX_DEFINED
+#define _USVFS_FILE_RENAME_INFORMATION_EX_DEFINED
+typedef struct _FILE_RENAME_INFORMATION_EX
+{
+  union
+  {
+    BOOLEAN ReplaceIfExists;
+    ULONG Flags;
+  } DUMMYUNIONNAME;
+  HANDLE RootDirectory;
+  ULONG FileNameLength;
+  WCHAR FileName[1];
+} FILE_RENAME_INFORMATION_EX, *PFILE_RENAME_INFORMATION_EX;
+#endif
+
+#ifndef _USVFS_FILE_DISPOSITION_INFORMATION_DEFINED
+#define _USVFS_FILE_DISPOSITION_INFORMATION_DEFINED
+typedef struct _FILE_DISPOSITION_INFORMATION
+{
+  BOOLEAN DeleteFile;
+} FILE_DISPOSITION_INFORMATION, *PFILE_DISPOSITION_INFORMATION;
+#endif
+
+#ifndef _USVFS_FILE_DISPOSITION_INFORMATION_EX_DEFINED
+#define _USVFS_FILE_DISPOSITION_INFORMATION_EX_DEFINED
+typedef struct _FILE_DISPOSITION_INFORMATION_EX
+{
+  ULONG Flags;
+} FILE_DISPOSITION_INFORMATION_EX, *PFILE_DISPOSITION_INFORMATION_EX;
+#endif
+
+#ifndef FILE_DISPOSITION_DO_NOT_DELETE
+#define FILE_DISPOSITION_DO_NOT_DELETE 0x00000000
+#endif
+#ifndef FILE_DISPOSITION_DELETE
+#define FILE_DISPOSITION_DELETE 0x00000001
+#endif
+#ifndef FILE_DISPOSITION_POSIX_SEMANTICS
+#define FILE_DISPOSITION_POSIX_SEMANTICS 0x00000002
+#endif
+#ifndef FILE_DISPOSITION_FORCE_IMAGE_SECTION_CHECK
+#define FILE_DISPOSITION_FORCE_IMAGE_SECTION_CHECK 0x00000004
+#endif
+#ifndef FILE_DISPOSITION_ON_CLOSE
+#define FILE_DISPOSITION_ON_CLOSE 0x00000008
+#endif
+#ifndef FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE
+#define FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE 0x00000010
+#endif
+
+#ifndef FILE_RENAME_REPLACE_IF_EXISTS
+#define FILE_RENAME_REPLACE_IF_EXISTS 0x00000001
+#endif
+#ifndef FILE_RENAME_POSIX_SEMANTICS
+#define FILE_RENAME_POSIX_SEMANTICS 0x00000002
+#endif
+#ifndef FILE_RENAME_SUPPRESS_PIN_STATE_INHERITANCE
+#define FILE_RENAME_SUPPRESS_PIN_STATE_INHERITANCE 0x00000004
+#endif
+#ifndef FILE_RENAME_SUPPRESS_STORAGE_RESERVE_INHERITANCE
+#define FILE_RENAME_SUPPRESS_STORAGE_RESERVE_INHERITANCE 0x00000008
+#endif
+#ifndef FILE_RENAME_NO_INCREASE_AVAILABLE_SPACE
+#define FILE_RENAME_NO_INCREASE_AVAILABLE_SPACE 0x00000010
+#endif
+#ifndef FILE_RENAME_NO_DECREASE_AVAILABLE_SPACE
+#define FILE_RENAME_NO_DECREASE_AVAILABLE_SPACE 0x00000020
+#endif
+#ifndef FILE_RENAME_PRESERVE_AVAILABLE_SPACE
+#define FILE_RENAME_PRESERVE_AVAILABLE_SPACE 0x00000030
+#endif
+#ifndef FILE_RENAME_IGNORE_READONLY_ATTRIBUTE
+#define FILE_RENAME_IGNORE_READONLY_ATTRIBUTE 0x00000040
+#endif
+#ifndef FILE_RENAME_FORCE_RESIZE_TARGET_SR
+#define FILE_RENAME_FORCE_RESIZE_TARGET_SR 0x00000080
+#endif
+#ifndef FILE_RENAME_FORCE_RESIZE_SOURCE_SR
+#define FILE_RENAME_FORCE_RESIZE_SOURCE_SR 0x00000100
+#endif
+#ifndef FILE_RENAME_FORCE_RESIZE_SR
+#define FILE_RENAME_FORCE_RESIZE_SR 0x00000180
+#endif
+
 typedef struct _FILE_STANDARD_INFORMATION
 {
   LARGE_INTEGER AllocationSize;
@@ -358,6 +442,18 @@ typedef struct _FILE_REPARSE_POINT_INFORMATION
 #define STATUS_NO_MORE_FILES ((NTSTATUS)0x80000006L)
 #define STATUS_INFO_LENGTH_MISMATCH ((NTSTATUS)0xC0000004L)
 #define STATUS_NO_SUCH_FILE ((NTSTATUS)0xC000000FL)
+#ifndef STATUS_ACCESS_DENIED
+#define STATUS_ACCESS_DENIED ((NTSTATUS)0xC0000022L)
+#endif
+#ifndef STATUS_OBJECT_NAME_COLLISION
+#define STATUS_OBJECT_NAME_COLLISION ((NTSTATUS)0xC0000035L)
+#endif
+#ifndef STATUS_NOT_SAME_DEVICE
+#define STATUS_NOT_SAME_DEVICE ((NTSTATUS)0xC00000D4L)
+#endif
+#ifndef OBJ_CASE_INSENSITIVE
+#define OBJ_CASE_INSENSITIVE 0x00000040L
+#endif
 
 #define SL_RESTART_SCAN 0x01
 #define SL_RETURN_SINGLE_ENTRY 0x02
@@ -375,6 +471,7 @@ typedef enum _FILE_INFORMATION_CLASS
   FileNameInformation                   = 9,
   FileRenameInformation                 = 10,
   FileNamesInformation                  = 12,
+  FileDispositionInformation            = 13,
   FileAllInformation                    = 18,
   FileObjectIdInformation               = 29,
   FileReparsePointInformation           = 33,
@@ -383,6 +480,8 @@ typedef enum _FILE_INFORMATION_CLASS
   FileNormalizedNameInformation         = 48,
   FileIdExtdDirectoryInformation        = 60,
   FileIdExtdBothDirectoryInformation    = 63,
+  FileDispositionInformationEx          = 64,
+  FileRenameInformationEx               = 65,
   FileId64ExtdDirectoryInformation      = 78,
   FileId64ExtdBothDirectoryInformation  = 79,
   FileIdAllExtdDirectoryInformation     = 80,
@@ -565,8 +664,12 @@ using NtQueryInformationFile_type = NTSTATUS(WINAPI*)(
     ULONG Length, FILE_INFORMATION_CLASS FileInformationClass);
 
 using NtQueryInformationByName_type = NTSTATUS(WINAPI*)(
+    POBJECT_ATTRIBUTES ObjectAttributes, PIO_STATUS_BLOCK IoStatusBlock,
+    PVOID FileInformation, ULONG Length, FILE_INFORMATION_CLASS FileInformationClass);
+using NtSetInformationFile_type = NTSTATUS(WINAPI*)(
     HANDLE FileHandle, PIO_STATUS_BLOCK IoStatusBlock, PVOID FileInformation,
     ULONG Length, FILE_INFORMATION_CLASS FileInformationClass);
+using NtDeleteFile_type = NTSTATUS(NTAPI*)(POBJECT_ATTRIBUTES ObjectAttributes);
 
 using NtOpenFile_type   = NTSTATUS(WINAPI*)(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES,
                                             PIO_STATUS_BLOCK, ULONG, ULONG);
@@ -595,6 +698,8 @@ extern NtQueryAttributesFile_type NtQueryAttributesFile;
 extern NtQueryObject_type NtQueryObject;
 extern NtQueryInformationFile_type NtQueryInformationFile;
 extern NtQueryInformationByName_type NtQueryInformationByName;
+extern NtSetInformationFile_type NtSetInformationFile;
+extern NtDeleteFile_type NtDeleteFile;
 extern NtOpenFile_type NtOpenFile;
 extern NtCreateFile_type NtCreateFile;
 extern NtClose_type NtClose;

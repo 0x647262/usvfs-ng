@@ -27,7 +27,7 @@ UINT windowsCP(CodePage codePage)
 {
   switch (codePage) {
   case CodePage::LOCAL:
-    return CP_ACP;
+    return ::AreFileApisANSI() ? CP_ACP : CP_OEMCP;
   case CodePage::UTF8:
     return CP_UTF8;
   case CodePage::LATIN1:

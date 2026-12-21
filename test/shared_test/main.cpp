@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 #include <shared_memory.h>
 #include <spdlog/sinks/stdout_sinks.h>
+#include <unicode_case.h>
 #include <wildcard.h>
 #include <windows_sane.h>
 
@@ -91,6 +92,105 @@ TEST(WildcardTest, MatchWildcard)
   EXPECT_EQ('\0', *wildcard::PartialMatch("abc.def", "*"));
 
   EXPECT_FALSE(wildcard::Match(TEXT("abc"), TEXT("b*")));
+}
+
+TEST(WildcardTest, CaseInsensitiveAndEdgeCases)
+{
+  using namespace std::string_view_literals;
+
+  // Case-insensitive ASCII matching
+  EXPECT_TRUE(wildcard::Match("AbCdEf", "aBcDeF"));
+  EXPECT_TRUE(wildcard::Match("SKYrim.ESM", "*.esm"));
+  EXPECT_TRUE(wildcard::Match("Data\\Meshes.BSA", "*\\*.bsa"));
+  EXPECT_TRUE(wildcard::Match(L"AbCdEf", L"a*f"));
+  EXPECT_TRUE(wildcard::Match("TeSt.TxT"sv, "t?s?.t*t"sv));
+
+  // Empty strings and null safety
+  EXPECT_TRUE(wildcard::Match("", ""));
+  EXPECT_TRUE(wildcard::Match("", "*"));
+  EXPECT_FALSE(wildcard::Match("", "?"));
+  EXPECT_FALSE(wildcard::Match("", "a"));
+  EXPECT_FALSE(wildcard::Match(static_cast<LPCSTR>(nullptr), "*"));
+  EXPECT_FALSE(wildcard::Match("abc", static_cast<LPCSTR>(nullptr)));
+  EXPECT_EQ(nullptr, wildcard::PartialMatch(static_cast<LPCSTR>(nullptr), "*"));
+
+  // Directory separator barrier for narrow matcher
+  EXPECT_FALSE(wildcard::Match("dir\\file.txt", "*file.txt"));
+  EXPECT_FALSE(wildcard::Match("dir/file.txt", "*file.txt"));
+  EXPECT_FALSE(wildcard::Match("a\\b", "a?b"));
+  EXPECT_TRUE(wildcard::Match("dir\\file.txt", "dir\\*"));
+
+  // Leading dot stripping & trailing .* stripping (cmd.exe semantics)
+  EXPECT_TRUE(wildcard::Match(".abc", "abc"));
+  EXPECT_TRUE(wildcard::Match("abc", "ab*.*"));
+  EXPECT_FALSE(wildcard::Match("abc", ".*"));
+
+  // PartialMatch string_view overload
+  auto rem = wildcard::PartialMatch("ab"sv, "ab*cd"sv);
+  EXPECT_NE(nullptr, rem.data());
+  EXPECT_EQ("cd"sv, rem);
+
+  auto noMatch = wildcard::PartialMatch("xb"sv, "ab*"sv);
+  EXPECT_EQ(nullptr, noMatch.data());
+}
+
+TEST(WildcardTest, PathologicalBacktracking)
+{
+  // Would hang or blow the call stack with the old recursive matcher.
+  const std::string input = std::string(64, 'a') + 'b';
+  const std::string pattern =
+      "a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*c";
+  EXPECT_FALSE(wildcard::Match(input.c_str(), pattern.c_str()));
+
+  const std::string matchingPattern =
+      "a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*b";
+  EXPECT_TRUE(wildcard::Match(input.c_str(), matchingPattern.c_str()));
+  EXPECT_TRUE(wildcard::Match(input, matchingPattern));
+}
+
+TEST(WildcardTest, DosWildcardsAndNonAscii)
+{
+  // DOS_QM ('>'): matches 1 non-dot char, or 0 chars at '.' or end-of-string.
+  EXPECT_TRUE(wildcard::Match("save_.ess", "save_>>>.ess"));
+  EXPECT_TRUE(wildcard::Match("save_1.ess", "save_>>>.ess"));
+  EXPECT_TRUE(wildcard::Match("save_12.ess", "save_>>>.ess"));
+  EXPECT_TRUE(wildcard::Match("save_123.ess", "save_>>>.ess"));
+  EXPECT_FALSE(wildcard::Match("save_1234.ess", "save_>>>.ess"));
+
+  // DOS_DOT ('"') + DOS_STAR ('<'): Skyrim"< matches Skyrim, Skyrim.esm, Skyrim.bsa.
+  EXPECT_TRUE(wildcard::Match("Skyrim", "Skyrim\"<"));
+  EXPECT_TRUE(wildcard::Match("Skyrim.esm", "Skyrim\"<"));
+  EXPECT_TRUE(wildcard::Match("Skyrim.bsa", "Skyrim\"<"));
+  EXPECT_FALSE(wildcard::Match("SkyrimSE", "Skyrim\"<"));
+  EXPECT_TRUE(wildcard::Match(L"Skyrim", L"Skyrim\"<"));
+  EXPECT_TRUE(wildcard::Match(L"Skyrim.esm", L"Skyrim\"<"));
+
+  // DOS_STAR ('<') across dots when next char is not a dot-stopper.
+  EXPECT_TRUE(wildcard::Match("a.x.b", "a<b"));
+  EXPECT_TRUE(wildcard::Match(L"a.x.b", L"a<b"));
+
+  // Extensionless files with *" and <".
+  EXPECT_TRUE(wildcard::Match("README", "*\""));
+  EXPECT_TRUE(wildcard::Match("README", "<\""));
+  EXPECT_FALSE(wildcard::Match("README.txt", "<\""));
+
+  // Non-ASCII NTFS-consistent case folding (UTF-8 and UTF-16).
+  EXPECT_TRUE(wildcard::Match(reinterpret_cast<const char*>(u8"\u00DCbung.esp"),
+                              reinterpret_cast<const char*>(u8"\u00FCbung.esp")));
+  EXPECT_TRUE(wildcard::Match(reinterpret_cast<const char*>(u8"\u00C9p\u00E9e.nif"),
+                              reinterpret_cast<const char*>(u8"\u00E9p\u00E9e.nif")));
+  EXPECT_TRUE(wildcard::Match(
+      reinterpret_cast<const char*>(u8"\u041F\u0440\u0438\u0432\u0435\u0442.ltx"),
+      reinterpret_cast<const char*>(u8"\u043F\u0440\u0438\u0432\u0435\u0442.ltx")));
+  EXPECT_TRUE(wildcard::Match(L"\u00DCbung.esp", L"\u00FCbung.esp"));
+  EXPECT_TRUE(wildcard::Match(L"\u00C9p\u00E9e.nif", L"\u00E9p\u00E9e.nif"));
+  EXPECT_TRUE(wildcard::Match(L"\u041F\u0440\u0438\u0432\u0435\u0442.ltx",
+                              L"\u043F\u0440\u0438\u0432\u0435\u0442.ltx"));
+
+  // Polynomial time on pathological DOS_STAR pattern.
+  const std::string input   = std::string(64, 'a') + 'b';
+  const std::string badPat  = "a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<c";
+  EXPECT_FALSE(wildcard::Match(input, badPat));
 }
 
 TEST(DirectoryTreeTest, SimpleTreeInit)

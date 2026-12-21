@@ -19,12 +19,12 @@ You should have received a copy of the GNU General Public License
 along with usvfs. If not, see <http://www.gnu.org/licenses/>.
 */
 /// Wildcard matching code
-/// by Martin Richter
-/// licensed under The Code Project Open License (CPOL)
+/// Iterative O(N*M) worst-case / O(N+M) typical two-pointer matcher
 
 #pragma once
 
 #include "windows_sane.h"
+#include <string_view>
 
 namespace usvfs::shared::wildcard
 {
@@ -35,21 +35,15 @@ namespace usvfs::shared::wildcard
  * @param pszMatch Match mask that may contain wildcards like ? and *
  * @note A ? sign matches any character, except an empty string.
  * @note A * sign matches any string inclusive an empty string.
- * @note Characters are compared caseless.
+ * @note Characters are compared caseless (ASCII).
  * @return true if the string matches the pattern
  */
 bool Match(LPCWSTR pszString, LPCWSTR pszMatch);
 
 /**
- * @brief match string to wildcard windows-style
- * @param pszString Input string to match
- * @param pszMatch Match mask that may contain wildcards like ? and *
- * @note A ? sign matches any character, except an empty string.
- * @note A * sign matches any string inclusive an empty string.
- * @note Characters are compared caseless.
- * @return true if the string matches the pattern
+ * @brief match string_view to wildcard windows-style
  */
-bool Match(LPCSTR pszString, LPCSTR pszMatch);
+bool Match(std::wstring_view str, std::wstring_view pattern);
 
 /**
  * @brief match string to wildcard windows-style
@@ -57,11 +51,35 @@ bool Match(LPCSTR pszString, LPCSTR pszMatch);
  * @param pszMatch Match mask that may contain wildcards like ? and *
  * @note A ? sign matches any character, except an empty string.
  * @note A * sign matches any string inclusive an empty string.
- * @note Characters are compared caseless.
+ * @note Characters are compared caseless (ASCII).
+ * @return true if the string matches the pattern
+ */
+bool Match(LPCSTR pszString, LPCSTR pszMatch);
+
+/**
+ * @brief match string_view to wildcard windows-style
+ */
+bool Match(std::string_view str, std::string_view pattern);
+
+/**
+ * @brief match string to wildcard windows-style
+ * @param pszString Input string to match
+ * @param pszMatch Match mask that may contain wildcards like ? and *
+ * @note A ? sign matches any character, except an empty string.
+ * @note A * sign matches any string inclusive an empty string.
+ * @note Characters are compared caseless (ASCII).
  * @return the "not-consumed" remainder of the pattern. If this points to a
  *         zero terminator, this was a full match.
  *         Returns nullptr if no match is possible
  */
 LPCSTR PartialMatch(LPCSTR pszString, LPCSTR pszMatch);
+
+/**
+ * @brief match string_view to wildcard windows-style
+ * @return the "not-consumed" remainder of the pattern (empty view with non-null
+ *         data() on full match), or default-constructed view (data() == nullptr)
+ *         if no match is possible
+ */
+std::string_view PartialMatch(std::string_view str, std::string_view pattern);
 
 }  // namespace usvfs::shared::wildcard

@@ -40,8 +40,10 @@ std::string windows_error::constructMessage(const std::string& input, int inErro
                      (LPSTR)&buffer, 0, nullptr) == 0) {
     finalMessage << " (errorcode " << errorCode << ")";
   } else {
-    LPSTR lastChar = buffer + strlen(buffer) - 2;
-    *lastChar      = '\0';
+    const size_t len = strlen(buffer);
+    if (len >= 2) {
+      buffer[len - 2] = '\0';
+    }
     finalMessage << " (" << buffer << " [" << errorCode << "])";
     LocalFree(buffer);  // allocated by FormatMessage
   }

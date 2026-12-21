@@ -111,7 +111,7 @@ public:
         throw windows_error("string conversion failed");
       }
       // fix output string length (i.e. in case of unconvertible characters
-      while (result[outLength - 1] == L'\0') {
+      while (outLength > 0 && result[outLength - 1] == '\0') {
         result.resize(--outLength);
       }
     }
@@ -148,7 +148,7 @@ public:
       if (outLength == 0) {
         throw windows_error("string conversion failed");
       }
-      while (result[outLength - 1] == L'\0') {
+      while (outLength > 0 && result[outLength - 1] == L'\0') {
         result.resize(--outLength);
       }
     }
