@@ -2,6 +2,7 @@
 #include <boost/interprocess/shared_memory_object.hpp>
 #include <boost/predef.h>
 #include <gtest/gtest.h>
+#include <logfmt.h>
 #include <shared_memory.h>
 #include <spdlog/sinks/stdout_sinks.h>
 #include <unicode_case.h>
@@ -191,6 +192,73 @@ TEST(WildcardTest, DosWildcardsAndNonAscii)
   const std::string input   = std::string(64, 'a') + 'b';
   const std::string badPat  = "a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<c";
   EXPECT_FALSE(wildcard::Match(input, badPat));
+}
+
+TEST(LogfmtTest, FormattingSanitizationAndHookPassthrough)
+{
+  std::string out;
+  usvfs::log::appendLogfmtValue(out, "simple_path/a-1.esp:2");
+  EXPECT_EQ("simple_path/a-1.esp:2", out);
+
+  out.clear();
+  usvfs::log::appendLogfmtValue(out, "C:\\a \"b\"\nc\\d");
+  EXPECT_EQ("\"C:\\\\a \\\"b\\\"\\nc\\\\d\"", out);
+
+  out.clear();
+  usvfs::log::appendLogfmtKey(out, "*FileHandle");
+  EXPECT_EQ("FileHandle", out);
+
+  out.clear();
+  usvfs::log::appendLogfmtKey(out, "rerouter.fileName()");
+  EXPECT_EQ("rerouter.fileName", out);
+
+  out.clear();
+  usvfs::log::appendLogfmtField(out, "*FileHandle", "0x40");
+  EXPECT_EQ("FileHandle=0x40", out);
+
+  // formatLogfmtLine: regular msg= vs structured hook= passthrough.
+  spdlog::details::log_msg msg(spdlog::string_view_t("usvfs"), spdlog::level::info,
+                               "hello world");
+  std::string line;
+  usvfs::log::formatLogfmtLine(msg, "hello world", line);
+  EXPECT_NE(line.find("level=info"), std::string::npos);
+  EXPECT_NE(line.find("logger=usvfs"), std::string::npos);
+  EXPECT_NE(line.find("msg=\"hello world\""), std::string::npos);
+
+  spdlog::details::log_msg hookMsg(spdlog::string_view_t("hooks"),
+                                   spdlog::level::debug,
+                                   "hook=NtCreateFile FileHandle=0x40");
+  usvfs::log::formatLogfmtLine(hookMsg, "hook=NtCreateFile FileHandle=0x40", line);
+  EXPECT_NE(line.find("hook=NtCreateFile FileHandle=0x40"), std::string::npos);
+  EXPECT_EQ(line.find("msg="), std::string::npos);
+
+  // Non-"hooks" logger must NOT treat payload starting with "hook=" as raw fields.
+  spdlog::details::log_msg nonHookMsg(spdlog::string_view_t("usvfs"),
+                                      spdlog::level::info, "hook=literal value");
+  usvfs::log::formatLogfmtLine(nonHookMsg, "hook=literal value", line);
+  EXPECT_NE(line.find("msg=\"hook=literal value\""), std::string::npos);
+
+  // truncateLogfmtLine closes open quotes safely without splitting escapes or UTF-8.
+  char buf[24]{};
+  const size_t n = usvfs::log::truncateLogfmtLine(
+      "level=info msg=\"a very long quoted value\"", sizeof(buf), buf);
+  ASSERT_EQ(sizeof(buf), n);
+  EXPECT_EQ('"', buf[n - 1]);
+
+  // Truncation right after second byte of '\\' must NOT turn '\\' into '\"'.
+  char bsBuf[16]{};
+  const size_t bs1 = usvfs::log::truncateLogfmtLine("msg=\"C:\\\\a\"", 9, bsBuf);
+  EXPECT_EQ("msg=\"C:\"", std::string(bsBuf, bs1));
+  const size_t bs2 = usvfs::log::truncateLogfmtLine("msg=\"C:\\\\a\"", 10, bsBuf);
+  EXPECT_EQ("msg=\"C:\\\\\"", std::string(bsBuf, bs2));
+
+  // Truncation mid-\xHH escape must drop incomplete \x sequence before closing quote.
+  const size_t hx = usvfs::log::truncateLogfmtLine("msg=\"a\\x01b\"", 9, bsBuf);
+  EXPECT_EQ("msg=\"a\"", std::string(bsBuf, hx));
+
+  // Truncation right on the opening quote drops the dangling quote cleanly.
+  const size_t oq = usvfs::log::truncateLogfmtLine("msg=\"abc\"", 5, bsBuf);
+  EXPECT_EQ("msg=", std::string(bsBuf, oq));
 }
 
 TEST(DirectoryTreeTest, SimpleTreeInit)

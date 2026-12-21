@@ -917,7 +917,7 @@ DLLEXPORT NTSTATUS WINAPI usvfs::hook_NtQueryObject(
       }
     }
 
-    auto logger = LOG_CALL()
+    auto logger = usvfs::log::CallLogger(__MYFUNC__)
                       .PARAMWRAP(res)
                       .PARAM(ObjectInformationLength)
                       .addParam("return_length", ReturnLength ? *ReturnLength : -1)

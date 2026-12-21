@@ -20,6 +20,7 @@ along with usvfs. If not, see <http://www.gnu.org/licenses/>.
 */
 #include "usvfs.h"
 #include "hookmanager.h"
+#include "logfmt.h"
 #include "loghelpers.h"
 #include "redirectiontree.h"
 #include "usvfs_version.h"
@@ -141,7 +142,11 @@ void InitLoggingInternal(bool toConsole, bool connectExistingSHM)
     if (logger.get() == nullptr) {
       logger = toConsole ? spdlog::create<spdlog::sinks::stdout_sink_mt>("usvfs")
                          : spdlog::create<usvfs::sinks::shm_sink>("usvfs", "usvfs");
-      logger->set_pattern("%H:%M:%S.%e [%L] %v");
+      if (toConsole) {
+        logger->set_formatter(std::make_unique<usvfs::log::LogfmtFormatter>());
+      } else {
+        logger->set_pattern("%v");
+      }
     }
     logger->set_level(spdlog::level::debug);
 
@@ -150,9 +155,14 @@ void InitLoggingInternal(bool toConsole, bool connectExistingSHM)
     if (logger.get() == nullptr) {
       logger = toConsole ? spdlog::create<spdlog::sinks::stdout_sink_mt>("hooks")
                          : spdlog::create<usvfs::sinks::shm_sink>("hooks", "usvfs");
-      logger->set_pattern("%H:%M:%S.%e <%P:%t> [%L] %v");
+      if (toConsole) {
+        logger->set_formatter(std::make_unique<usvfs::log::LogfmtFormatter>());
+      } else {
+        logger->set_pattern("%v");
+      }
     }
     logger->set_level(spdlog::level::debug);
+    usvfs::log::setHooksDebugEnabled(true);
   } catch (const std::exception&) {
     // TODO should really report this
     // OutputDebugStringA((boost::format("init exception: %1%\n") %
@@ -177,14 +187,20 @@ void WINAPI usvfsInitLogging(bool toConsole)
 extern "C" DLLEXPORT bool WINAPI usvfsGetLogMessages(LPSTR buffer, size_t size,
                                                      bool blocking)
 {
+  if (buffer == nullptr || size == 0) {
+    return false;
+  }
+
   buffer[0] = '\0';
   try {
-    if (blocking) {
-      SHMLogger::instance().get(buffer, size);
-      return true;
-    } else {
-      return SHMLogger::instance().tryGet(buffer, size);
+    auto logger = SHMLogger::instancePtr();
+    if (!logger) {
+      return false;
     }
+    if (blocking) {
+      return logger->get(buffer, size);
+    }
+    return logger->tryGet(buffer, size);
   } catch (const std::exception& e) {
     _snprintf_s(buffer, size, _TRUNCATE, "Failed to retrieve log messages: %s",
                 e.what());
@@ -194,8 +210,11 @@ extern "C" DLLEXPORT bool WINAPI usvfsGetLogMessages(LPSTR buffer, size_t size,
 
 void SetLogLevel(LogLevel level)
 {
-  spdlog::get("usvfs")->set_level(ConvertLogLevel(level));
-  spdlog::get("hooks")->set_level(ConvertLogLevel(level));
+  const auto spdLevel = ConvertLogLevel(level);
+  spdlog::get("usvfs")->set_level(spdLevel);
+  auto hooksLogger = spdlog::get("hooks");
+  hooksLogger->set_level(spdLevel);
+  usvfs::log::setHooksDebugEnabled(hooksLogger->should_log(spdlog::level::debug));
 }
 
 void WINAPI usvfsUpdateParameters(usvfsParameters* p)

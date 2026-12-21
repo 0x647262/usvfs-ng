@@ -30,6 +30,8 @@ namespace ush = usvfs::shared;
 namespace usvfs::log
 {
 
+std::atomic<bool> g_hooksDebugEnabled{false};
+
 // this is declared in formatters but is defined here to avoid a whole .cpp
 // file for two small functions
 //

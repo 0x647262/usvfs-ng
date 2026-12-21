@@ -22,180 +22,553 @@ along with usvfs. If not, see <http://www.gnu.org/licenses/>.
 #pragma warning(disable : 4503)
 #pragma warning(push, 3)
 #include "shmlogger.h"
+#include <boost/interprocess/detail/shared_dir_helpers.hpp>
 #pragma warning(pop)
+
+#include <algorithm>
+#include <comdef.h>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <format>
+#include <shlobj.h>
+#include <string_view>
+
+#include <boost/filesystem.hpp>
+#include <boost/interprocess/detail/os_file_functions.hpp>
+
+#include "logfmt.h"
+#include "stringcast.h"
 
 #pragma warning(disable : 4996)
 
-using namespace boost::interprocess;
-using namespace boost::posix_time;
+namespace
+{
 
-SHMLogger* SHMLogger::s_Instance = nullptr;
+constexpr uint32_t kShmLogMagic   = 0x5553564Cu;  // 'USVL'
+constexpr uint32_t kShmLogVersion = 1u;
+constexpr DWORD kMutexTimeoutMs   = 50u;
+constexpr DWORD kWaitSliceMs      = 100u;
+
+std::wstring buildKernelName(std::wstring_view prefix, const std::string& suffix)
+{
+  std::wstring out(prefix);
+  out.append(usvfs::shared::string_cast<std::wstring>(suffix));
+  return out;
+}
+
+unsigned char toLowerAscii(unsigned char ch) noexcept
+{
+  return (ch >= 'A' && ch <= 'Z') ? static_cast<unsigned char>(ch + ('a' - 'A')) : ch;
+}
+
+void replaceAsciiCaseInsensitive(std::string& target, std::string_view needle,
+                                 std::string_view replacement)
+{
+  if (needle.empty() || target.size() < needle.size()) {
+    return;
+  }
+
+  size_t pos = 0;
+  while (pos + needle.size() <= target.size()) {
+    bool match = true;
+    for (size_t i = 0; i < needle.size(); ++i) {
+      if (toLowerAscii(static_cast<unsigned char>(target[pos + i])) !=
+          toLowerAscii(static_cast<unsigned char>(needle[i]))) {
+        match = false;
+        break;
+      }
+    }
+    if (match) {
+      target.replace(pos, needle.size(), replacement);
+      pos += replacement.size();
+    } else {
+      ++pos;
+    }
+  }
+}
+
+}  // namespace
+
+namespace usvfs::detail
+{
+
+ShmLogChannel::~ShmLogChannel()
+{
+  close();
+}
+
+void ShmLogChannel::close() noexcept
+{
+  if (m_Ring != nullptr) {
+    ::UnmapViewOfFile(m_Ring);
+    m_Ring = nullptr;
+  }
+  if (m_Semaphore != nullptr) {
+    ::CloseHandle(m_Semaphore);
+    m_Semaphore = nullptr;
+  }
+  if (m_Mutex != nullptr) {
+    ::CloseHandle(m_Mutex);
+    m_Mutex = nullptr;
+  }
+  if (m_Mapping != nullptr) {
+    ::CloseHandle(m_Mapping);
+    m_Mapping = nullptr;
+  }
+  m_IsOwner = false;
+}
+
+void ShmLogChannel::create(const std::string& name)
+{
+  close();
+
+  const std::wstring shmName   = buildKernelName(L"Local\\usvfs_log_shm_", name);
+  const std::wstring mutexName = buildKernelName(L"Local\\usvfs_log_mutex_", name);
+  const std::wstring semName   = buildKernelName(L"Local\\usvfs_log_sem_", name);
+
+  m_Mapping = ::CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0,
+                                   static_cast<DWORD>(sizeof(ShmLogRingBuffer)),
+                                   shmName.c_str());
+  if (m_Mapping == nullptr) {
+    throw std::runtime_error("failed to create shm log file mapping");
+  }
+
+  m_Ring = static_cast<ShmLogRingBuffer*>(::MapViewOfFile(
+      m_Mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(ShmLogRingBuffer)));
+  if (m_Ring == nullptr) {
+    close();
+    throw std::runtime_error("failed to map shm log ring buffer");
+  }
+
+  m_Mutex = ::CreateMutexW(nullptr, FALSE, mutexName.c_str());
+  if (m_Mutex == nullptr) {
+    close();
+    throw std::runtime_error("failed to create shm log mutex");
+  }
+
+  m_Semaphore = ::CreateSemaphoreW(
+      nullptr, 0, static_cast<LONG>(ShmLogRingBuffer::kCapacity), semName.c_str());
+  if (m_Semaphore == nullptr) {
+    close();
+    throw std::runtime_error("failed to create shm log semaphore");
+  }
+
+  m_IsOwner = true;
+
+  const DWORD wr = ::WaitForSingleObject(m_Mutex, INFINITE);
+  if (wr == WAIT_OBJECT_0 || wr == WAIT_ABANDONED) {
+    m_Ring->header.magic        = kShmLogMagic;
+    m_Ring->header.version      = kShmLogVersion;
+    m_Ring->header.head         = 0;
+    m_Ring->header.tail         = 0;
+    m_Ring->header.count        = 0;
+    m_Ring->header.droppedCount = 0;
+    ::ReleaseMutex(m_Mutex);
+  }
+}
+
+void ShmLogChannel::open(const std::string& name)
+{
+  close();
+
+  const std::wstring shmName   = buildKernelName(L"Local\\usvfs_log_shm_", name);
+  const std::wstring mutexName = buildKernelName(L"Local\\usvfs_log_mutex_", name);
+  const std::wstring semName   = buildKernelName(L"Local\\usvfs_log_sem_", name);
+
+  m_Mapping = ::OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, shmName.c_str());
+  if (m_Mapping == nullptr) {
+    throw std::runtime_error("failed to open shm log file mapping");
+  }
+
+  m_Ring = static_cast<ShmLogRingBuffer*>(::MapViewOfFile(
+      m_Mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(ShmLogRingBuffer)));
+  if (m_Ring == nullptr) {
+    close();
+    throw std::runtime_error("failed to map shm log ring buffer");
+  }
+
+  m_Mutex = ::OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, FALSE, mutexName.c_str());
+  if (m_Mutex == nullptr) {
+    close();
+    throw std::runtime_error("failed to open shm log mutex");
+  }
+
+  m_Semaphore =
+      ::OpenSemaphoreW(SYNCHRONIZE | SEMAPHORE_MODIFY_STATE, FALSE, semName.c_str());
+  if (m_Semaphore == nullptr) {
+    close();
+    throw std::runtime_error("failed to open shm log semaphore");
+  }
+
+  m_IsOwner = false;
+}
+
+void ShmLogChannel::repairIfCorruptLocked() noexcept
+{
+  auto& h = m_Ring->header;
+  if (h.magic != kShmLogMagic || h.version != kShmLogVersion ||
+      h.head >= ShmLogRingBuffer::kCapacity || h.tail >= ShmLogRingBuffer::kCapacity ||
+      h.count > ShmLogRingBuffer::kCapacity ||
+      ((h.tail + h.count) % ShmLogRingBuffer::kCapacity) != h.head) {
+    h.magic        = kShmLogMagic;
+    h.version      = kShmLogVersion;
+    h.head         = 0;
+    h.tail         = 0;
+    h.count        = 0;
+    h.droppedCount = 0;
+  }
+}
+
+DWORD ShmLogChannel::lockMutex(DWORD timeoutMs) noexcept
+{
+  if (m_Mutex == nullptr || m_Ring == nullptr) {
+    return WAIT_FAILED;
+  }
+  const DWORD wr = ::WaitForSingleObject(m_Mutex, timeoutMs);
+  if (wr == WAIT_ABANDONED) {
+    repairIfCorruptLocked();
+  }
+  return wr;
+}
+
+bool ShmLogChannel::push(const char* data, size_t len) noexcept
+{
+  if (data == nullptr) {
+    return false;
+  }
+  const DWORD wr = lockMutex(kMutexTimeoutMs);
+  if (wr != WAIT_OBJECT_0 && wr != WAIT_ABANDONED) {
+    return false;
+  }
+
+  repairIfCorruptLocked();
+  auto& h = m_Ring->header;
+  if (h.count == ShmLogRingBuffer::kCapacity) {
+    // Overwrite oldest entry so writers never block and recent errors stay visible.
+    h.tail = static_cast<uint32_t>((h.tail + 1) % ShmLogRingBuffer::kCapacity);
+    ++h.droppedCount;
+    --h.count;
+  }
+
+  const size_t copyLen = std::min(len, sizeof(ShmLogSlot::data));
+  auto& slot           = m_Ring->slots[h.head];
+  slot.len             = static_cast<uint32_t>(copyLen);
+  if (copyLen > 0) {
+    std::memcpy(slot.data, data, copyLen);
+  }
+  h.head = static_cast<uint32_t>((h.head + 1) % ShmLogRingBuffer::kCapacity);
+  ++h.count;
+
+  ::ReleaseMutex(m_Mutex);
+  // Ignore ERROR_TOO_MANY_POSTS when semaphore is already at kCapacity.
+  ::ReleaseSemaphore(m_Semaphore, 1, nullptr);
+  return true;
+}
+
+bool ShmLogChannel::tryPop(char* buffer, size_t bufferSize) noexcept
+{
+  if (buffer == nullptr || bufferSize == 0) {
+    return false;
+  }
+  const DWORD wr = lockMutex(kMutexTimeoutMs);
+  if (wr != WAIT_OBJECT_0 && wr != WAIT_ABANDONED) {
+    return false;
+  }
+
+  repairIfCorruptLocked();
+  auto& h = m_Ring->header;
+  if (h.droppedCount > 0) {
+    const uint32_t dropped = h.droppedCount;
+    h.droppedCount         = 0;
+    const int n = std::snprintf(
+        buffer, bufferSize,
+        "level=warn logger=usvfs msg=\"debug messages dropped\" dropped=%u", dropped);
+    if (n < 0) {
+      buffer[0] = '\0';
+    }
+    ::ReleaseMutex(m_Mutex);
+    return true;
+  }
+
+  if (h.count == 0) {
+    ::ReleaseMutex(m_Mutex);
+    return false;
+  }
+
+  const auto& slot     = m_Ring->slots[h.tail];
+  const size_t safeLen = std::min<size_t>(slot.len, sizeof(slot.data));
+  const size_t copyLen = std::min(safeLen, bufferSize - 1);
+  if (copyLen > 0) {
+    std::memcpy(buffer, slot.data, copyLen);
+  }
+  buffer[copyLen] = '\0';
+  h.tail          = static_cast<uint32_t>((h.tail + 1) % ShmLogRingBuffer::kCapacity);
+  --h.count;
+
+  ::ReleaseMutex(m_Mutex);
+  // Keep semaphore count aligned without blocking.
+  ::WaitForSingleObject(m_Semaphore, 0);
+  return true;
+}
+
+bool ShmLogChannel::waitForMessage(DWORD timeoutMs) const noexcept
+{
+  if (m_Semaphore == nullptr) {
+    return false;
+  }
+  return ::WaitForSingleObject(m_Semaphore, timeoutMs) == WAIT_OBJECT_0;
+}
+
+void ShmLogChannel::wakeWaiters() const noexcept
+{
+  if (m_Semaphore != nullptr) {
+    ::ReleaseSemaphore(m_Semaphore, 1, nullptr);
+  }
+}
+
+}  // namespace usvfs::detail
+
+namespace
+{
+
+// Intentionally leaked heap lock and holder avoid static-destruction-order UB
+// during DLL_PROCESS_DETACH while keeping SHMLogger::free() vs get() race-free.
+SRWLOCK* loggerInstanceLock() noexcept
+{
+  static SRWLOCK* const lock = []() {
+    auto* p = new SRWLOCK;
+    ::InitializeSRWLock(p);
+    return p;
+  }();
+  return lock;
+}
+
+std::shared_ptr<SHMLogger>& loggerInstanceSlot() noexcept
+{
+  static auto* const slot = new std::shared_ptr<SHMLogger>();
+  return *slot;
+}
+
+}  // namespace
 
 SHMLogger::owner_t SHMLogger::owner;
 SHMLogger::client_t SHMLogger::client;
 
 SHMLogger::SHMLogger(owner_t, const std::string& queueName)
-    : m_QueueName(queueName),
-      m_LogQueue(create_only, queueName.c_str(), MESSAGE_COUNT, MESSAGE_SIZE),
-      m_DroppedMessages(0)
+    : m_QueueName(queueName), m_IsOwner(true)
 {
-  if (s_Instance != nullptr) {
-    throw std::runtime_error("duplicate shm logger instantiation");
-  } else {
-    s_Instance = this;
-  }
+  m_LogChannel.create(queueName);
 }
 
 SHMLogger::SHMLogger(client_t, const std::string& queueName)
-    : m_QueueName(queueName), m_LogQueue(open_only, queueName.c_str()),
-      m_DroppedMessages(0)
+    : m_QueueName(queueName), m_IsOwner(false)
 {
-  if (s_Instance != nullptr) {
-    throw std::runtime_error("duplicate shm logger instantiation");
-  } else {
-    s_Instance = this;
-  }
+  m_LogChannel.open(queueName);
 }
 
 SHMLogger::~SHMLogger()
 {
-  s_Instance = nullptr;
-  message_queue_interop::remove(m_QueueName.c_str());
+  m_Stopping.store(true, std::memory_order_release);
+  if (m_IsOwner) {
+    m_LogChannel.close();
+  }
+}
+
+bool SHMLogger::isInstantiated()
+{
+  SRWLOCK* lock = loggerInstanceLock();
+  ::AcquireSRWLockShared(lock);
+  const bool present = (loggerInstanceSlot() != nullptr);
+  ::ReleaseSRWLockShared(lock);
+  return present;
+}
+
+std::shared_ptr<SHMLogger> SHMLogger::instancePtr()
+{
+  SRWLOCK* lock = loggerInstanceLock();
+  ::AcquireSRWLockShared(lock);
+  std::shared_ptr<SHMLogger> copy = loggerInstanceSlot();
+  ::ReleaseSRWLockShared(lock);
+  return copy;
 }
 
 SHMLogger& SHMLogger::create(const char* instanceName)
 {
-  if (s_Instance != nullptr) {
+  SRWLOCK* lock = loggerInstanceLock();
+  ::AcquireSRWLockExclusive(lock);
+  auto& slot = loggerInstanceSlot();
+  if (slot != nullptr) {
+    ::ReleaseSRWLockExclusive(lock);
     throw std::runtime_error("duplicate shm logger instantiation");
-  } else {
-    std::string queueName = std::string("__shm_sink_") + instanceName;
-    message_queue::remove(queueName.c_str());
-    new SHMLogger(owner, queueName);
-    atexit([]() {
-      delete s_Instance;
-    });
   }
-  return *s_Instance;
+  const std::string queueName = std::string("__shm_sink_") + instanceName;
+  std::shared_ptr<SHMLogger> created;
+  try {
+    created.reset(new SHMLogger(owner, queueName), [](SHMLogger* p) {
+      delete p;
+    });
+  } catch (...) {
+    ::ReleaseSRWLockExclusive(lock);
+    throw;
+  }
+  slot = created;
+  ::ReleaseSRWLockExclusive(lock);
+  atexit([]() {
+    SHMLogger::free();
+  });
+  return *created;
 }
 
 SHMLogger& SHMLogger::open(const char* instanceName)
 {
-  if (s_Instance != nullptr) {
+  SRWLOCK* lock = loggerInstanceLock();
+  ::AcquireSRWLockExclusive(lock);
+  auto& slot = loggerInstanceSlot();
+  if (slot != nullptr) {
+    ::ReleaseSRWLockExclusive(lock);
     throw std::runtime_error("duplicate shm logger instantiation");
-  } else {
-    new SHMLogger(client, std::string("__shm_sink_") + instanceName);
   }
-  return *s_Instance;
+  const std::string queueName = std::string("__shm_sink_") + instanceName;
+  std::shared_ptr<SHMLogger> created;
+  try {
+    created.reset(new SHMLogger(client, queueName), [](SHMLogger* p) {
+      delete p;
+    });
+  } catch (...) {
+    ::ReleaseSRWLockExclusive(lock);
+    throw;
+  }
+  slot = created;
+  ::ReleaseSRWLockExclusive(lock);
+  return *created;
 }
 
 void SHMLogger::free()
 {
-  if (s_Instance != nullptr) {
-    SHMLogger* temp = s_Instance;
-    s_Instance      = nullptr;
-    delete temp;
+  std::shared_ptr<SHMLogger> old;
+  {
+    SRWLOCK* lock = loggerInstanceLock();
+    ::AcquireSRWLockExclusive(lock);
+    old = std::move(loggerInstanceSlot());
+    ::ReleaseSRWLockExclusive(lock);
+  }
+  if (old != nullptr) {
+    old->m_Stopping.store(true, std::memory_order_release);
+    old->m_LogChannel.wakeWaiters();
   }
 }
 
 bool SHMLogger::tryGet(char* buffer, size_t bufferSize)
 {
-  message_queue_interop::size_type receivedSize;
-  unsigned int prio;
-  bool res = m_LogQueue.try_receive(buffer, static_cast<unsigned int>(bufferSize),
-                                    receivedSize, prio);
-  if (res) {
-    buffer[std::min(bufferSize - 1, static_cast<size_t>(receivedSize))] = '\0';
-  }
-  return res;
+  return m_LogChannel.tryPop(buffer, bufferSize);
 }
 
-void SHMLogger::get(char* buffer, size_t bufferSize)
+bool SHMLogger::get(char* buffer, size_t bufferSize)
 {
-  message_queue_interop::size_type receivedSize;
-  unsigned int prio;
-  m_LogQueue.receive(buffer, static_cast<unsigned int>(bufferSize), receivedSize, prio);
-  buffer[std::min(bufferSize - 1, static_cast<size_t>(receivedSize))] = '\0';
+  if (buffer == nullptr || bufferSize == 0) {
+    return false;
+  }
+  while (!m_Stopping.load(std::memory_order_acquire)) {
+    if (m_LogChannel.tryPop(buffer, bufferSize)) {
+      return true;
+    }
+    if (m_Stopping.load(std::memory_order_acquire)) {
+      break;
+    }
+    m_LogChannel.waitForMessage(kWaitSliceMs);
+  }
+  buffer[0] = '\0';
+  return false;
 }
 
-usvfs::sinks::shm_sink::shm_sink(const char* queueName)
-    : m_LogQueue(open_only, (std::string("__shm_sink_") + queueName).c_str()),
-      m_DroppedMessages(0)
-{}
+usvfs::sinks::shm_sink::shm_sink(const char* queueName) : m_DroppedMessages(0)
+{
+  m_LogChannel.open(std::string("__shm_sink_") + queueName);
+}
 
 void usvfs::sinks::shm_sink::flush_() {}
 
 void usvfs::sinks::shm_sink::sink_it_(const spdlog::details::log_msg& msg)
 {
-  int droppedMessages = m_DroppedMessages.load(std::memory_order_relaxed);
+  const int droppedMessages = m_DroppedMessages.exchange(0, std::memory_order_acq_rel);
   if (droppedMessages > 0) {
-    auto dropMessage = std::format("{} debug messages dropped", droppedMessages);
-    if (m_LogQueue.try_send(dropMessage.c_str(),
-                            static_cast<unsigned int>(dropMessage.size()), 0)) {
-      m_DroppedMessages.store(0, std::memory_order_relaxed);
+    spdlog::details::log_msg dropMsg = msg;
+    dropMsg.level                    = spdlog::level::warn;
+    std::string dropLine;
+    usvfs::log::formatLogfmtLine(dropMsg, "debug messages dropped", dropLine);
+    usvfs::log::appendLogfmtField(dropLine, "dropped", std::to_string(droppedMessages));
+    char slotBuf[sizeof(usvfs::detail::ShmLogSlot::data)];
+    const size_t safeLen =
+        usvfs::log::truncateLogfmtLine(dropLine, sizeof(slotBuf), slotBuf);
+    if (!m_LogChannel.push(slotBuf, safeLen)) {
+      m_DroppedMessages.fetch_add(droppedMessages, std::memory_order_relaxed);
     }
   }
 
   std::string message{msg.payload};
 
   // blacklist %USERNAME% because PII
-  static const std::string username = std::string(getenv("USERNAME"));
-  boost::algorithm::ireplace_all(message, std::string("\\") + username, "\\USERNAME");
-  boost::algorithm::ireplace_all(message, std::string("/") + username, "/USERNAME");
+  static const std::string username = []() {
+    const char* env = std::getenv("USERNAME");
+    return env != nullptr ? std::string(env) : std::string();
+  }();
+  if (!username.empty()) {
+    replaceAsciiCaseInsensitive(message, std::string("\\") + username, "\\USERNAME");
+    replaceAsciiCaseInsensitive(message, std::string("/") + username, "/USERNAME");
+  }
 
-  if (message.length() > SHMLogger::MESSAGE_SIZE) {
-    std::vector<std::string> splitVec;
-    boost::split(splitVec, message, boost::is_any_of("\r\n"), boost::token_compress_on);
-    for (const std::string& line : splitVec) {
-      output(msg.level, line);
+  std::string formatted;
+  size_t start = 0;
+  while (start < message.size()) {
+    const size_t end = message.find_first_of("\r\n", start);
+    if (end == std::string::npos) {
+      usvfs::log::formatLogfmtLine(msg, std::string_view(message).substr(start),
+                                   formatted);
+      output(msg.level, formatted);
+      break;
     }
-  } else {
-    output(msg.level, message);
+    if (end > start) {
+      usvfs::log::formatLogfmtLine(msg, std::string_view(message).substr(start, end - start),
+                                   formatted);
+      output(msg.level, formatted);
+    }
+    start = message.find_first_not_of("\r\n", end);
+    if (start == std::string::npos) {
+      break;
+    }
+  }
+  if (message.empty()) {
+    usvfs::log::formatLogfmtLine(msg, {}, formatted);
+    output(msg.level, formatted);
   }
 }
 
-void usvfs::sinks::shm_sink::output(spdlog::level::level_enum lev,
+void usvfs::sinks::shm_sink::output(spdlog::level::level_enum /*lev*/,
                                     const std::string& message)
 {
-  bool sent = true;
-
-  // spdlog auto-append line breaks which we don't need. Probably would be
-  // better to not write the breaks to begin with?
-  size_t count = std::min(message.find_last_not_of("\r\n") + 1,
-                          static_cast<size_t>(m_LogQueue.get_max_msg_size()));
-
-  // depending on the log level, drop less important messages if the receiver
-  // can't keep up
-  switch (lev) {
-  case spdlog::level::trace:
-  case spdlog::level::debug:
-  case spdlog::level::info: {
-    // m_LogQueue.send(message.c_str(), count, 0);
-    sent = m_LogQueue.try_send(message.c_str(), static_cast<unsigned int>(count), 0);
-  } break;
-  case spdlog::level::err:
-  case spdlog::level::critical: {
-    m_LogQueue.send(message.c_str(), static_cast<unsigned int>(count), 0);
-  } break;
-  default: {
-    boost::posix_time::ptime time =
-        microsec_clock::universal_time() + boost::posix_time::milliseconds(200);
-    sent = m_LogQueue.timed_send(message.c_str(), static_cast<unsigned int>(count), 0,
-                                 time);
-  } break;
+  const size_t lastNonBreak = message.find_last_not_of("\r\n");
+  if (lastNonBreak == std::string::npos) {
+    return;
   }
+  const std::string_view trimmed(message.data(), lastNonBreak + 1);
+  char slotBuf[sizeof(usvfs::detail::ShmLogSlot::data)];
+  const size_t safeLen =
+      usvfs::log::truncateLogfmtLine(trimmed, sizeof(slotBuf), slotBuf);
 
-  if (!sent) {
+  if (!m_LogChannel.push(slotBuf, safeLen)) {
     m_DroppedMessages.fetch_add(1, std::memory_order_relaxed);
   }
 }
 
 void __cdecl boost::interprocess::ipcdetail::get_shared_dir(std::string& shared_dir)
 {
-  PWSTR path;
+  PWSTR path = nullptr;
   if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_ProgramData, 0, NULL, &path))) {
     _bstr_t bPath(path);
     shared_dir = (char*)bPath;
     shared_dir += "\\USVFS";
+    ::CoTaskMemFree(path);
   } else {
     shared_dir = "C:\\ProgramData\\USVFS";
   }

@@ -20,8 +20,11 @@ along with usvfs. If not, see <http://www.gnu.org/licenses/>.
 */
 #pragma once
 
+#include <atomic>
+
 #include "dllimport.h"
 #include "formatters.h"
+#include "logfmt.h"
 #include "ntdll_declarations.h"
 #include "shmlogger.h"
 #include "stringutils.h"
@@ -55,14 +58,18 @@ public:
       function = namespaceend + 1;
     }
 
-    m_Message = function;
+    m_Message = "hook=";
+    appendLogfmtValue(m_Message, function != nullptr ? function : "unknown");
   }
 
   ~CallLogger()
   {
     try {
-      static std::shared_ptr<spdlog::logger> log = spdlog::get("hooks");
-      log->debug("{}", m_Message);
+      // Do NOT cache a static shared_ptr: InitLoggingInternal() replaces the
+      // "hooks" sink and caching would pin a dropped null sink forever.
+      if (auto log = spdlog::get("hooks")) {
+        log->debug("{}", m_Message);
+      }
     } catch (...) {
       // suppress all exceptions in destructor
     }
@@ -75,28 +82,43 @@ private:
   std::string m_Message;
 };
 
+// Dynamically updated by SetLogLevel() so LOG_CALL() skips all argument
+// evaluation when hooks debug logging is disabled.
+extern std::atomic<bool> g_hooksDebugEnabled;
+
+inline bool isHooksDebugEnabled() noexcept
+{
+  return g_hooksDebugEnabled.load(std::memory_order_relaxed);
+}
+
+inline void setHooksDebugEnabled(bool enabled) noexcept
+{
+  g_hooksDebugEnabled.store(enabled, std::memory_order_relaxed);
+}
+
 template <typename T>
 CallLogger& CallLogger::addParam(const char* name, const T& value, uint8_t style)
 {
-  static bool enabled = spdlog::get("hooks")->should_log(spdlog::level::debug);
   typedef std::underlying_type<DisplayStyle>::type DSType;
 
-  if (enabled) {
+  if (isHooksDebugEnabled()) {
+    std::string val;
     if constexpr (std::is_pointer_v<T>) {
       if (value == nullptr) {
-        std::format_to(std::back_inserter(m_Message), "[{}=<null>]", name);
+        val = "null";
       } else {
-        std::format_to(std::back_inserter(m_Message), "[{}={}]", name, value);
+        std::format_to(std::back_inserter(val), "{}", value);
       }
     } else if constexpr (std::is_integral_v<T>) {
       if (style & static_cast<DSType>(DisplayStyle::Hex)) {
-        std::format_to(std::back_inserter(m_Message), "[{}={:x}]", name, value);
+        std::format_to(std::back_inserter(val), "0x{:x}", value);
       } else {
-        std::format_to(std::back_inserter(m_Message), "[{}={}]", name, value);
+        std::format_to(std::back_inserter(val), "{}", value);
       }
     } else {
-      std::format_to(std::back_inserter(m_Message), "[{}={}]", name, value);
+      std::format_to(std::back_inserter(val), "{}", value);
     }
+    appendLogfmtField(m_Message, name != nullptr ? name : "arg", val);
   }
 
   return *this;
@@ -115,7 +137,10 @@ LogLevel ConvertLogLevel(spdlog::level::level_enum level);
 #define __MYFUNC__ BOOST_CURRENT_FUNCTION
 #endif
 
-#define LOG_CALL() usvfs::log::CallLogger(__MYFUNC__)
+#define LOG_CALL()                                                                     \
+  for (bool _usvfs_log_once = usvfs::log::isHooksDebugEnabled(); _usvfs_log_once;      \
+       _usvfs_log_once      = false)                                                   \
+  usvfs::log::CallLogger(__MYFUNC__)
 
 #define PARAM(val) addParam(#val, val)
 #define PARAMHEX(val)                                                                  \
