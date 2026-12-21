@@ -12,5 +12,7 @@ usvfs_set_test_properties(testinject_dll FOLDER tinjectlib)
 # actual test executable
 add_executable(tinjectlib_test main.cpp)
 usvfs_set_test_properties(tinjectlib_test FOLDER tinjectlib)
+target_precompile_headers(tinjectlib_test PRIVATE ${PROJECT_SOURCE_DIR}/src/shared/pch.h)
+target_compile_options(tinjectlib_test PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/FI"pch.h">)
 target_link_libraries(tinjectlib_test PRIVATE tinjectlib shared GTest::gtest GTest::gtest_main)
 add_dependencies(tinjectlib_test testinject_bin testinject_dll)

@@ -14,17 +14,35 @@ USVFS is work in progress and should be considered in alpha state.
 It is a core component of Mod Organizer v2 <https://github.com/ModOrganizer2/modorganizer>
 and thus receives serious real world testing.
 
+## Architecture
+
+- **Hooking backend:** Microsoft Detours 4.0.1 behind an `IHookEngine` abstraction (`DetoursEngine`), using atomic batched transactions and `NtGetNextThread` thread enumeration (with `thooklib`/`asmjit`/`libudis86` removed).
+- **Narrow-waist interception:** Consolidated `ntdll` hooks covering modern file APIs including `NtSetInformationFile` (`FileDispositionInformation[Ex]`, `FileRenameInformation[Ex]`).
+- **Modular libraries:** Core path/VFS policy lives in `usvfs_core`, directory enumeration and `FileInformationBufferWriter` live in `usvfs_enum`, and `usvfs_dll` links them behind the C ABI.
+- **Cross-process shared memory:** Crash-safe per-process reader-slot RW lock (with `WAIT_ABANDONED` recovery and dead-PID slot reclamation), wait-free chunked prefix interning, and a non-blocking Win32 ring-buffer `SHMLogger`.
+- **Process injection:** Windows 11 CET-safe static PIC injection stubs (x64 & x86) with `W^X` (`PAGE_EXECUTE_READ`) stub pages and `CreateRemoteThread` for live attach.
+
 ## Building
 
-You will need `cmake`, Python 3+ and `vcpkg` to build USVFS:
+You will need `cmake`, Python 3+, Visual Studio 2022 (`v143`) or Visual Studio 2026 (`v145`), and `vcpkg` (`VCPKG_ROOT` set). All build, install, and test artifacts stay inside `./build/` (`build/x64`, `build/x86`, `build/test/bin`, `build/install`).
 
 ```pwsh
-cmake --preset vs2022-windows-x64
-cmake --build --preset vs2022-windows-x64 --config Release
+# Visual Studio 2026 (v145) — use vs2022-windows-* for Visual Studio 2022 (v143)
+cmake --preset vs2026-windows-x64
+cmake --build --preset vs2026-windows-x64 --config Release
 
 # only if you need to hook x86 applications
-cmake --preset vs2022-windows-x86
-cmake --build --preset vs2022-windows-x86 --config Release
+cmake --preset vs2026-windows-x86
+cmake --build --preset vs2026-windows-x86 --config Release
+```
+
+## Testing
+
+Run the test suites with CTest from the configured build directory:
+
+```pwsh
+ctest --test-dir build/x64 -C Release --output-on-failure
+ctest --test-dir build/x86 -C Release --output-on-failure
 ```
 
 ## Comparison to symbolic links

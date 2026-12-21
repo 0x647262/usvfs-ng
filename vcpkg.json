@@ -3,15 +3,12 @@
     "detours",
     "spdlog",
     "boost-algorithm",
-    "boost-any",
     "boost-dll",
     "boost-filesystem",
-    "boost-format",
     "boost-interprocess",
     "boost-headers",
     "boost-locale",
     "boost-multi-index",
-    "boost-thread",
     "boost-predef"
   ],
   "features": {

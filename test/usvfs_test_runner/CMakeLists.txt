@@ -14,6 +14,8 @@ add_executable(test_file_operations
     test_file_operations/test_w32api.h
 )
 usvfs_set_test_properties(test_file_operations FOLDER usvfs_test_runner)
+target_precompile_headers(test_file_operations PRIVATE ${PROJECT_SOURCE_DIR}/src/shared/pch.h)
+target_compile_options(test_file_operations PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/FI"pch.h">)
 target_link_libraries(test_file_operations PRIVATE test_utils ntdll)
 
 add_executable(usvfs_test
@@ -24,12 +26,16 @@ add_executable(usvfs_test
     usvfs_test/usvfs_test.cpp
 )
 usvfs_set_test_properties(usvfs_test FOLDER usvfs_test_runner)
+target_precompile_headers(usvfs_test PRIVATE ${PROJECT_SOURCE_DIR}/src/shared/pch.h)
+target_compile_options(usvfs_test PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/FI"pch.h">)
 usvfs_target_link_usvfs(usvfs_test)
 target_link_libraries(usvfs_test PRIVATE test_utils)
 
 # actual test executable
 add_executable(usvfs_test_runner usvfs_test_runner.cpp)
 usvfs_set_test_properties(usvfs_test_runner FOLDER usvfs_test_runner)
+target_precompile_headers(usvfs_test_runner PRIVATE ${PROJECT_SOURCE_DIR}/src/shared/pch.h)
+target_compile_options(usvfs_test_runner PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/FI"pch.h">)
 target_link_libraries(usvfs_test_runner
     PRIVATE test_utils GTest::gtest GTest::gtest_main)
 add_dependencies(usvfs_test_runner usvfs_test test_file_operations)

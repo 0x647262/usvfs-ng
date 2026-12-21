@@ -7,5 +7,7 @@ add_library(test_utils STATIC
 	test_helpers.h
 )
 set_target_properties(test_utils PROPERTIES FOLDER tests)
+target_precompile_headers(test_utils PRIVATE ${PROJECT_SOURCE_DIR}/src/shared/pch.h)
+target_compile_options(test_utils PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/FI"pch.h">)
 target_link_libraries(test_utils PUBLIC shared)
 target_include_directories(test_utils PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

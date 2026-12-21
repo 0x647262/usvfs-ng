@@ -17,6 +17,8 @@ add_executable(usvfs_global_test_runner
     usvfs_global_test_runner.cpp
 )
 usvfs_set_test_properties(usvfs_global_test_runner FOLDER usvfs_global_test)
+target_precompile_headers(usvfs_global_test_runner PRIVATE ${PROJECT_SOURCE_DIR}/src/shared/pch.h)
+target_compile_options(usvfs_global_test_runner PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/FI"pch.h">)
 usvfs_target_link_usvfs(usvfs_global_test_runner)
 target_link_libraries(usvfs_global_test_runner
     PRIVATE test_utils gtest_utils GTest::gtest_main)

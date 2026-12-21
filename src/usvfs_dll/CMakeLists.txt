@@ -2,7 +2,6 @@ cmake_minimum_required(VERSION 3.16)
 
 include(GNUInstallDirs)
 
-find_package(Boost CONFIG REQUIRED COMPONENTS thread)
 find_package(spdlog CONFIG REQUIRED)
 find_path(DETOURS_INCLUDE_DIRS "detours/detours.h" REQUIRED)
 find_library(DETOURS_LIBRARY NAMES detours REQUIRED)
@@ -34,9 +33,11 @@ target_sources(usvfs_dll
 target_include_directories(usvfs_dll PRIVATE ${DETOURS_INCLUDE_DIRS})
 target_link_libraries(usvfs_dll
     PRIVATE usvfs_core shared usvfs_enum usvfs_helper
-    Boost::thread spdlog::spdlog_header_only
+    spdlog::spdlog_header_only
     ${DETOURS_LIBRARY}
     Shlwapi)
+target_precompile_headers(usvfs_dll PRIVATE ${PROJECT_SOURCE_DIR}/src/shared/pch.h)
+target_compile_options(usvfs_dll PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/FI"pch.h">)
 target_compile_definitions(usvfs_dll PRIVATE BUILDING_USVFS_DLL)
 set_target_properties(usvfs_dll
     PROPERTIES
