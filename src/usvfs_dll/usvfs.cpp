@@ -26,6 +26,7 @@ along with usvfs. If not, see <http://www.gnu.org/licenses/>.
 #include <sstream>
 
 #include "crash_dump.h"
+#include "hook_engine.h"
 #include "hookcallcontext.h"
 #include "hookmanager.h"
 #include "logfmt.h"

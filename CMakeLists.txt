@@ -35,7 +35,6 @@ add_subdirectory(src/usvfs_core)
 add_subdirectory(src/shared)
 add_subdirectory(src/usvfs_enum)
 
-add_subdirectory(src/thooklib)
 add_subdirectory(src/tinjectlib)
 add_subdirectory(src/usvfs_helper)
 

@@ -1,8 +1,7 @@
 {
   "dependencies": [
-    "asmjit",
+    "detours",
     "spdlog",
-    "libudis86",
     "boost-algorithm",
     "boost-any",
     "boost-dll",
