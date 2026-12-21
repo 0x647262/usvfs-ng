@@ -1,27 +1,74 @@
 #pragma once
 
-// based on code by Jeff Preshing
+#include <cstdint>
+#include <windows_sane.h>
 
-// this is a synchronization class that prefers
-// undefined behaviour over deadlock. It's utterly broken
-// and needs to be replaced in time.
-
-class RecursiveBenaphore
+namespace usvfs
 {
 
+// Re-entrant reader-writer lock backed by Windows SRWLOCK.
+// Tracks per-thread shared and exclusive recursion depth in a trivially
+// destructible thread_local table (safe across DLL teardown, zero heap alloc).
+//
+// Supported re-entrancy:
+//   - lockShared() inside lockShared() or lockExclusive()
+//   - lockExclusive() inside lockExclusive()
+//   - runExclusiveFromShared(fn) when sharedDepth == 1 and exclusiveDepth == 0
+class ReentrantSRWLock
+{
 public:
-  RecursiveBenaphore();
-  ~RecursiveBenaphore();
+  ReentrantSRWLock()                                   = default;
+  ~ReentrantSRWLock()                                  = default;
+  ReentrantSRWLock(const ReentrantSRWLock&)            = delete;
+  ReentrantSRWLock& operator=(const ReentrantSRWLock&) = delete;
 
-  // wait on the semaphore. after timeout this will check if the current owner
-  // thread is still alive and steal the semaphore if it isn't. Otherwise this
-  // will continue to wait.
-  void wait(DWORD timeout = INFINITE);
-  void signal();
+  void lockShared();
+  void unlockShared();
+
+  void lockExclusive();
+  void unlockExclusive();
+
+  // Safely transitions a single-depth shared holder to exclusive to run `fn`,
+  // then drops exclusive and re-acquires shared before returning (even if `fn`
+  // throws). If already exclusive, runs `fn` directly.
+  // Returns false without running `fn` if nested sharedDepth > 1.
+  template <typename Fn>
+  bool runExclusiveFromShared(Fn&& fn)
+  {
+    const UpgradeState state = beginUpgrade();
+    if (state == UpgradeState::NestedSharedCannotUpgrade) {
+      return false;
+    }
+    if (state == UpgradeState::AlreadyExclusive) {
+      fn();
+      return true;
+    }
+
+    struct RestoreSharedGuard
+    {
+      ReentrantSRWLock* self;
+      ~RestoreSharedGuard()
+      {
+        self->unlockExclusive();
+        self->lockShared();
+      }
+    } guard{this};
+
+    fn();
+    return true;
+  }
 
 private:
-  LONG m_Counter;
-  DWORD m_OwnerId;
-  int m_Recursion;
-  HANDLE m_Semaphore;
+  enum class UpgradeState : uint8_t
+  {
+    Upgraded,
+    AlreadyExclusive,
+    NestedSharedCannotUpgrade,
+  };
+
+  UpgradeState beginUpgrade();
+
+  SRWLOCK m_Lock = SRWLOCK_INIT;
 };
+
+}  // namespace usvfs

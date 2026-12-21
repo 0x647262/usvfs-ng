@@ -35,6 +35,13 @@ namespace usvfs
 
 class DLLEXPORT SharedParameters;
 
+namespace detail
+{
+HANDLE getSharedParametersMutex(std::string_view instanceName) noexcept;
+}  // namespace detail
+
+void prepareProcessExit();
+
 /**
  * @brief context available to hooks. This is protected by a many-reader
  * single-writer mutex
@@ -167,8 +174,7 @@ private:
 
   HMODULE m_DLLModule;
 
-  //  mutable std::recursive_mutex m_Mutex;
-  mutable RecursiveBenaphore m_Mutex;
+  mutable ReentrantSRWLock m_Mutex;
 };
 
 }  // namespace usvfs

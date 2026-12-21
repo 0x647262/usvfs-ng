@@ -22,6 +22,7 @@ along with usvfs. If not, see <http://www.gnu.org/licenses/>.
 #include "../thooklib/ttrampolinepool.h"
 #include "../thooklib/utility.h"
 #include "exceptionex.h"
+#include "hookcallcontext.h"
 #include "hooks/kernel32.h"
 #include "hooks/ntdll.h"
 #include "usvfs.h"
@@ -84,6 +85,12 @@ HookManager& HookManager::instance()
   }
 
   return *s_Instance;
+}
+
+void HookManager::suspendForCrashDump() noexcept
+{
+  g_HooksDisabled.store(true, std::memory_order_release);
+  TrampolinePool::instance().forceUnlock();
 }
 
 LPVOID HookManager::detour(const char* functionName)

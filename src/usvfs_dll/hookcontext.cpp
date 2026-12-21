@@ -37,29 +37,12 @@ namespace ush = usvfs::shared;
 
 HookContext* HookContext::s_Instance = nullptr;
 
-void printBuffer(const char* buffer, size_t size)
-{
-  static const int bufferSize = 16 * 3;
-  char temp[bufferSize + 1];
-  temp[bufferSize] = '\0';
-
-  for (size_t i = 0; i < size; ++i) {
-    size_t offset = i % 16;
-    _snprintf(&temp[offset * 3], 3, "%02x ", (unsigned char)buffer[i]);
-    if (offset == 15) {
-      spdlog::get("hooks")->info("{0:x} - {1}", i - offset, temp);
-    }
-  }
-
-  spdlog::get("hooks")->info(temp);
-}
-
 HookContext::HookContext(const usvfsParameters& params, HMODULE module)
     : m_ConfigurationSHM(bi::open_or_create, params.instanceName, 64 * 1024),
       m_Parameters(retrieveParameters(params)),
       m_Tree(m_Parameters->currentSHMName(),
-             4 * 1024 * 1024)  // 4 MiB empirically covers most small setups without
-                               // need to resize
+             16 * 1024 * 1024)  // 16 MiB (lazily committed) avoids early copyTree()
+                                // rebuilds on large modlists
       ,
       m_InverseTree(
           m_Parameters->currentInverseSHMName(),
@@ -106,43 +89,75 @@ HookContext::~HookContext()
 
 SharedParameters* HookContext::retrieveParameters(const usvfsParameters& params)
 {
-  std::pair<SharedParameters*, SharedMemoryT::size_type> res =
-      m_ConfigurationSHM.find<SharedParameters>("parameters");
+  HANDLE hMutex = detail::getSharedParametersMutex(params.instanceName);
+  bool ownsLock = false;
+  if (hMutex != nullptr) {
+    const DWORD waitRes = ::WaitForSingleObject(hMutex, INFINITE);
+    ownsLock            = (waitRes == WAIT_OBJECT_0 || waitRes == WAIT_ABANDONED);
+  }
 
-  if (res.first == nullptr) {
-    // not configured yet
-    spdlog::get("usvfs")->info("create config in {}", ::GetCurrentProcessId());
-
-    res.first = m_ConfigurationSHM.construct<SharedParameters>("parameters")(
-        params, VoidAllocatorT(m_ConfigurationSHM.get_segment_manager()));
+  SharedParameters* found = nullptr;
+  bool created            = false;
+  try {
+    std::pair<SharedParameters*, SharedMemoryT::size_type> res =
+        m_ConfigurationSHM.find<SharedParameters>("parameters");
 
     if (res.first == nullptr) {
-      USVFS_THROW_EXCEPTION(bi::bad_alloc());
+      res.first = m_ConfigurationSHM.construct<SharedParameters>("parameters")(
+          params, VoidAllocatorT(m_ConfigurationSHM.get_segment_manager()));
+
+      if (res.first == nullptr) {
+        USVFS_THROW_EXCEPTION(bi::bad_alloc());
+      }
+      created = true;
     }
+    found = res.first;
+  } catch (...) {
+    if (ownsLock && hMutex != nullptr) {
+      ::ReleaseMutex(hMutex);
+    }
+    throw;
+  }
+
+  if (ownsLock && hMutex != nullptr) {
+    ::ReleaseMutex(hMutex);
+  }
+
+  if (created) {
+    spdlog::get("usvfs")->info("create config in {}", ::GetCurrentProcessId());
   } else {
     spdlog::get("usvfs")->info("access existing config in {}", ::GetCurrentProcessId());
   }
 
-  spdlog::get("usvfs")->info("{} processes", res.first->registeredProcessCount());
+  spdlog::get("usvfs")->info("{} processes", found->registeredProcessCount());
 
-  return res.first;
+  return found;
 }
 
 HookContext::ConstPtr HookContext::readAccess(const char*)
 {
   BOOST_ASSERT(s_Instance != nullptr);
 
-  // TODO: this should be a shared mutex!
-  s_Instance->m_Mutex.wait(200);
-  return ConstPtr(s_Instance, unlockShared);
+  s_Instance->m_Mutex.lockShared();
+  ConstPtr guard(s_Instance, unlockShared);
+  if (s_Instance->m_Tree.isOutdated() || s_Instance->m_InverseTree.isOutdated()) {
+    s_Instance->m_Mutex.runExclusiveFromShared([]() {
+      s_Instance->m_Tree.ensureUpToDate();
+      s_Instance->m_InverseTree.ensureUpToDate();
+    });
+  }
+  return guard;
 }
 
 HookContext::Ptr HookContext::writeAccess(const char*)
 {
   BOOST_ASSERT(s_Instance != nullptr);
 
-  s_Instance->m_Mutex.wait(200);
-  return Ptr(s_Instance, unlock);
+  s_Instance->m_Mutex.lockExclusive();
+  Ptr guard(s_Instance, unlock);
+  s_Instance->m_Tree.ensureUpToDate();
+  s_Instance->m_InverseTree.ensureUpToDate();
+  return guard;
 }
 
 void HookContext::setDebugParameters(LogLevel level, CrashDumpsType dumpType,
@@ -306,12 +321,12 @@ std::vector<std::future<int>>& HookContext::delayed()
 
 void HookContext::unlock(HookContext* instance)
 {
-  instance->m_Mutex.signal();
+  instance->m_Mutex.unlockExclusive();
 }
 
 void HookContext::unlockShared(const HookContext* instance)
 {
-  instance->m_Mutex.signal();
+  instance->m_Mutex.unlockShared();
 }
 
 // deprecated

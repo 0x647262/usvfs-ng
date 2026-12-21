@@ -19,72 +19,73 @@ You should have received a copy of the GNU General Public License
 along with usvfs. If not, see <http://www.gnu.org/licenses/>.
 */
 #include "hookcallcontext.h"
-#include "hookcontext.h"
-#include <logging.h>
 
 namespace usvfs
 {
 
-class HookStack
+std::atomic<bool> g_HooksDisabled{false};
+thread_local uint32_t t_ActiveGroups = 0;
+thread_local uint64_t t_ActiveHooks  = 0;
+
+namespace
 {
-public:
-  static HookStack& instance()
-  {
-    PreserveGetLastError boostChangesGetLastError;
-    if (s_Instance.get() == nullptr) {
-      s_Instance.reset(new HookStack());
-    }
-    return *s_Instance.get();
-  }
-
-  bool setGroup(MutExHookGroup group)
-  {
-    if (m_ActiveGroups.test(static_cast<size_t>(group)) ||
-        m_ActiveGroups.test(static_cast<size_t>(MutExHookGroup::ALL_GROUPS))) {
-      return false;
-    } else {
-      m_ActiveGroups.set(static_cast<size_t>(group), true);
-      return true;
-    }
-  }
-
-  void unsetGroup(MutExHookGroup group)
-  {
-    m_ActiveGroups.set(static_cast<size_t>(group), false);
-  }
-
-private:
-  HookStack() {}
-
-private:
-  static boost::thread_specific_ptr<HookStack> s_Instance;
-  std::bitset<static_cast<size_t>(MutExHookGroup::LAST)> m_ActiveGroups;
-};
-
-boost::thread_specific_ptr<HookStack> HookStack::s_Instance;
-
-HookCallContext::HookCallContext() : m_Active(true), m_Group(MutExHookGroup::NO_GROUP)
+constexpr uint32_t groupBit(MutExHookGroup group) noexcept
 {
-  updateLastError();
+  return 1u << static_cast<uint32_t>(group);
 }
+
+bool acquireGroup(MutExHookGroup group) noexcept
+{
+  if (group == MutExHookGroup::NO_GROUP) {
+    return true;
+  }
+  const uint32_t bit    = groupBit(group);
+  const uint32_t allBit = groupBit(MutExHookGroup::ALL_GROUPS);
+  if ((t_ActiveGroups & (bit | allBit)) != 0) {
+    return false;
+  }
+  t_ActiveGroups |= bit;
+  return true;
+}
+
+void releaseGroup(MutExHookGroup group) noexcept
+{
+  if (group != MutExHookGroup::NO_GROUP) {
+    t_ActiveGroups &= ~groupBit(group);
+  }
+}
+}  // namespace
+
+HookCallContext::HookCallContext()
+    : m_LastError(::GetLastError()),
+      m_Active(true),
+      m_OwnsGroup(false),
+      m_Group(MutExHookGroup::NO_GROUP)
+{}
 
 HookCallContext::HookCallContext(MutExHookGroup group)
-    : m_Active(HookStack::instance().setGroup(group)), m_Group(group)
-{
-  updateLastError();
-}
+    : m_LastError(::GetLastError()),
+      m_Active(acquireGroup(group)),
+      m_OwnsGroup(m_Active && group != MutExHookGroup::NO_GROUP),
+      m_Group(group)
+{}
+
+HookCallContext::HookCallContext(PreAcquiredTag, MutExHookGroup group,
+                                 DWORD lastError) noexcept
+    : m_LastError(lastError), m_Active(true), m_OwnsGroup(false), m_Group(group)
+{}
 
 HookCallContext::~HookCallContext()
 {
-  if (m_Active && (m_Group != MutExHookGroup::NO_GROUP)) {
-    HookStack::instance().unsetGroup(m_Group);
+  if (m_OwnsGroup) {
+    releaseGroup(m_Group);
   }
-  SetLastError(m_LastError);
+  ::SetLastError(m_LastError);
 }
 
 void HookCallContext::restoreLastError()
 {
-  SetLastError(m_LastError);
+  ::SetLastError(m_LastError);
 }
 
 void HookCallContext::updateLastError(DWORD lastError)
@@ -92,20 +93,19 @@ void HookCallContext::updateLastError(DWORD lastError)
   m_LastError = lastError;
 }
 
-bool HookCallContext::active() const
+bool HookCallContext::active() const noexcept
 {
   return m_Active;
 }
 
-FunctionGroupLock::FunctionGroupLock(MutExHookGroup group) : m_Group(group)
-{
-  m_Active = HookStack::instance().setGroup(m_Group);
-}
+FunctionGroupLock::FunctionGroupLock(MutExHookGroup group) noexcept
+    : m_Group(group), m_Active(acquireGroup(group))
+{}
 
-FunctionGroupLock::~FunctionGroupLock()
+FunctionGroupLock::~FunctionGroupLock() noexcept
 {
   if (m_Active) {
-    HookStack::instance().unsetGroup(m_Group);
+    releaseGroup(m_Group);
   }
 }
 

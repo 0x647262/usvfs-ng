@@ -39,6 +39,8 @@ public:
 
   static HookManager& instance();
 
+  static void suspendForCrashDump() noexcept;
+
   HookContext* context() { return &m_Context; }
 
   ///

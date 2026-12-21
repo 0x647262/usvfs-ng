@@ -140,6 +140,9 @@ extern "C"
 
   void usvfsCopyParameters(const usvfsParameters* source, usvfsParameters* dest)
   {
+    if (!source || !dest) {
+      return;
+    }
     *dest = *source;
   }
 
