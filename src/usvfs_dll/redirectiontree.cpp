@@ -22,6 +22,22 @@ along with usvfs. If not, see <http://www.gnu.org/licenses/>.
 
 std::ostream& usvfs::operator<<(std::ostream& stream, const RedirectionData& data)
 {
-  stream << data.linkTarget;
+  if (!data.linkTarget.empty()) {
+    stream << data.linkTarget;
+  } else if (data.prefixIndex != kNoPrefix) {
+    stream << "<prefix:" << data.prefixIndex << ">";
+  }
   return stream;
+}
+
+void usvfs::dumpTree(std::ostream& stream, const RedirectionTreeContainer& container,
+                     const RedirectionTree& tree, int level)
+{
+  std::string scratch;
+  const std::string_view target = resolveTargetUtf8(container, tree, scratch);
+  stream << std::string(static_cast<size_t>(level), ' ') << tree.nameView() << " -> "
+         << target << "\n";
+  tree.forEachChild([&](const RedirectionTree::NodePtrT& child) {
+    dumpTree(stream, container, *child, level + 1);
+  });
 }

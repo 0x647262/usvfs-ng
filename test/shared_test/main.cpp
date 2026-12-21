@@ -194,6 +194,43 @@ TEST(WildcardTest, DosWildcardsAndNonAscii)
   EXPECT_FALSE(wildcard::Match(input, badPat));
 }
 
+TEST(DirectoryTreeTest, NonAsciiCaseInsensitiveLookup)
+{
+  shared_memory_object::remove(g_SHMName);
+  ContainerType tree(g_SHMName, 64 * 1024);
+
+  const std::string ubungUpper = reinterpret_cast<const char*>(u8"\u00DCbung.esp");
+  const std::string ubungLower = reinterpret_cast<const char*>(u8"\u00FCbung.esp");
+  const std::string epeeUpper  = reinterpret_cast<const char*>(u8"\u00C9p\u00E9e.nif");
+  const std::string epeeLower  = reinterpret_cast<const char*>(u8"\u00E9p\u00E9e.nif");
+  const std::string privUpper =
+      reinterpret_cast<const char*>(u8"\u041F\u0440\u0438\u0432\u0435\u0442.ltx");
+  const std::string privLower =
+      reinterpret_cast<const char*>(u8"\u043F\u0440\u0438\u0432\u0435\u0442.ltx");
+
+  ASSERT_NE(nullptr, tree.addFile(std::string(R"(C:\mods\)") + ubungUpper, 1, 0, true));
+  ASSERT_NE(nullptr, tree.addFile(std::string(R"(C:\mods\)") + epeeUpper, 2, 0, true));
+  ASSERT_NE(nullptr, tree.addFile(std::string(R"(C:\mods\)") + privUpper, 3, 0, true));
+
+  auto dir = tree->findNode(std::string_view(R"(C:\mods)"));
+  ASSERT_NE(nullptr, dir.get());
+  ASSERT_NE(nullptr, dir->node(ubungLower).get());
+  ASSERT_NE(nullptr, dir->node(epeeLower).get());
+  ASSERT_NE(nullptr, dir->node(privLower).get());
+  EXPECT_EQ(1, dir->node(ubungLower)->data());
+  EXPECT_EQ(2, dir->node(epeeLower)->data());
+  EXPECT_EQ(3, dir->node(privLower)->data());
+
+  // Full-path DirectoryTree::find with DOS wildcards (<, >, ").
+  ASSERT_NE(nullptr, tree.addFile(R"(C:\mods\save_1.ess)", 10, 0, true));
+  ASSERT_NE(nullptr, tree.addFile(R"(C:\mods\save_12.ess)", 11, 0, true));
+  ASSERT_NE(nullptr, tree.addFile(R"(C:\mods\Skyrim)", 12, 0, true));
+  const auto dosQmHits = tree->find(R"(C:\mods\save_>>>.ess)");
+  EXPECT_EQ(2u, dosQmHits.size());
+  const auto dosDotHits = tree->find(R"(C:\mods\Skyrim"<)");
+  EXPECT_EQ(1u, dosDotHits.size());
+}
+
 TEST(LogfmtTest, FormattingSanitizationAndHookPassthrough)
 {
   std::string out;
@@ -405,6 +442,62 @@ TEST(DirectoryTreeTest, SHMAllocationErrorComplex)
       throw;
     }
   });
+}
+
+TEST(DirectoryTreeTest, LazyLeafNodeMapAndNoDuplicateKey)
+{
+  shared_memory_object::remove(g_SHMName);
+  ContainerType tree(g_SHMName, 64 * 1024);
+
+  auto leaf = tree.addFile(R"(C:\temp\dir\leaf.txt)", 7, 0, true);
+  ASSERT_NE(nullptr, leaf.get());
+  EXPECT_FALSE(leaf->hasChildren());
+  EXPECT_EQ(nullptr, leaf->m_Nodes.get());
+  EXPECT_EQ(0u, leaf->numNodes());
+
+  auto dir = tree->findNode(std::string_view(R"(C:\temp\dir)"));
+  ASSERT_NE(nullptr, dir.get());
+  EXPECT_TRUE(dir->hasChildren());
+  EXPECT_NE(nullptr, dir->m_Nodes.get());
+  EXPECT_EQ(1u, dir->numNodes());
+
+  // Case-insensitive lookup via single-copy NodeNameKey extractor.
+  EXPECT_EQ(7, dir->node("LEAF.TXT")->data());
+  EXPECT_TRUE(dir->exists("Leaf.Txt"));
+}
+
+TEST(DirectoryTreeTest, InternedPrefixesSurviveSHMGrowth)
+{
+  shared_memory_object::remove(g_SHMName);
+  ContainerType tree(g_SHMName, 4096);
+
+  const uint32_t p0 = tree.internPrefix(R"(C:\Mods\ModA\textures\)");
+  const uint32_t p1 = tree.internPrefix(R"(C:\Mods\ModB\meshes\)");
+  const uint32_t p0Dup = tree.internPrefix(R"(C:\Mods\ModA\textures\)");
+  EXPECT_EQ(p0, p0Dup);
+  EXPECT_NE(p0, p1);
+  EXPECT_EQ(2u, tree.prefixCount());
+
+  // Force multiple SHM doublings while interning additional prefixes and nodes.
+  std::vector<std::string> expected;
+  expected.emplace_back(R"(C:\Mods\ModA\textures\)");
+  expected.emplace_back(R"(C:\Mods\ModB\meshes\)");
+
+  const uint64_t initialGen = tree.generation();
+  for (int i = 0; i < 200; ++i) {
+    std::string pref = R"(C:\Mods\LongModName_)" + std::to_string(i) + R"(\data\)";
+    uint32_t idx     = tree.internPrefix(pref);
+    EXPECT_EQ(static_cast<uint32_t>(expected.size()), idx);
+    expected.push_back(std::move(pref));
+    tree.addFile(std::string(R"(C:\game\data\file_)") + std::to_string(i) + ".esp",
+                 static_cast<int>(idx), 0, true);
+  }
+  EXPECT_GT(tree.generation(), initialGen);
+  EXPECT_EQ(expected.size(), tree.prefixCount());
+
+  for (size_t i = 0; i < expected.size(); ++i) {
+    EXPECT_EQ(expected[i], tree.prefixAt(static_cast<uint32_t>(i)));
+  }
 }
 
 int main(int argc, char** argv)

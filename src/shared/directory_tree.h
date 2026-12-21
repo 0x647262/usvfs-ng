@@ -24,6 +24,7 @@ along with usvfs. If not, see <http://www.gnu.org/licenses/>.
 #include "logging.h"
 #include "shared_memory.h"
 #include "stringutils.h"
+#include "unicode_case.h"
 #include "wildcard.h"
 
 // simplify unit tests by allowing access to private members
@@ -61,8 +62,65 @@ fs::path::iterator nextIter(const fs::path::iterator& iter,
 
 void advanceIter(fs::path::iterator& iter, const fs::path::iterator& end);
 
+// Zero-alloc view-based path component decomposer.
+class DecomposablePathView
+{
+public:
+  explicit DecomposablePathView(std::string_view s) noexcept
+      : m_s(s), m_begin(0), m_end(0)
+  {
+    m_end = nextSeparator(m_begin);
+    if (m_end == 0 && !m_s.empty()) {
+      next();
+    }
+  }
+
+  bool next() noexcept
+  {
+    for (;;) {
+      if (m_end >= m_s.size()) {
+        m_begin = m_end;
+        return false;
+      }
+
+      m_begin = m_end + 1;
+      m_end   = nextSeparator(m_begin);
+
+      const auto c = current();
+      if (!c.empty() && c != "\\" && c != "/" && c != ".") {
+        return true;
+      }
+    }
+  }
+
+  bool peekNext() const noexcept
+  {
+    auto copy = *this;
+    return copy.next();
+  }
+
+  std::string_view current() const noexcept
+  {
+    return m_s.substr(m_begin, m_end - m_begin);
+  }
+
+private:
+  std::string_view m_s;
+  std::size_t m_begin, m_end;
+
+  std::size_t nextSeparator(std::size_t from) const noexcept
+  {
+    while (from < m_s.size()) {
+      if (m_s[from] == '/' || m_s[from] == '\\') {
+        break;
+      }
+      ++from;
+    }
+    return from;
+  }
+};
+
 // decomposes a path into its components
-//
 class DecomposablePath
 {
 public:
@@ -71,27 +129,17 @@ public:
     m_end = nextSeparator(m_begin);
   }
 
-  // move to the next component, returns false when there are no more components
-  //
   bool next()
   {
     for (;;) {
       if (m_end >= m_s.size()) {
-        // done
         m_begin = m_end;
         return false;
       }
 
-      // move begin to one past the last separator found
       m_begin = m_end + 1;
+      m_end   = nextSeparator(m_begin);
 
-      // find the next separator
-      m_end = nextSeparator(m_begin);
-
-      // check for components that should be ignored:
-      //  - empty, happens when the path ends with a separator
-      //  - slashes, happens with consecutive separators
-      //  - dot, unnecessary
       const auto c = current();
       if (!c.empty() && c != "\\" && c != "/" && c != ".") {
         return true;
@@ -99,34 +147,26 @@ public:
     }
   }
 
-  // checks if next() would return false
-  //
   bool peekNext() const
   {
     auto copy = *this;
     return copy.next();
   }
 
-  // the current component, empty when next() returned false
-  //
   std::string_view current() const { return {m_s.data() + m_begin, m_end - m_begin}; }
 
 private:
   const std::string m_s;
   std::size_t m_begin, m_end;
 
-  // finds the next path separator
-  //
   std::size_t nextSeparator(std::size_t from) const
   {
     while (from < m_s.size()) {
       if (m_s[from] == '/' || m_s[from] == '\\') {
         break;
       }
-
       ++from;
     }
-
     return from;
   }
 };
@@ -147,33 +187,12 @@ static const MissingThrowT MissingThrow = MissingThrowT();
 template <typename NodeDataT>
 class TreeContainer;
 
-template <typename T1, typename T2, typename Alloc>
-struct mutable_pair
-{
-  typedef T1 first_type;
-  typedef T2 second_type;
-
-  mutable_pair(Alloc alloc) : first(T1(alloc)), second(T2(alloc)) {}
-
-  mutable_pair(const T1& f, const T2& s) : first(f), second(s) {}
-
-  mutable_pair(const std::pair<T1, T2>& p) : first(p.first), second(p.second) {}
-
-  T1 first;
-  mutable T2 second;
-};
-
-template <typename Key, typename T, typename Compare, typename Allocator,
-          typename Element = mutable_pair<Key, T, Allocator>>
-using mimap = bmi::multi_index_container<
-    Element,
-    bmi::indexed_by<
-        bmi::ordered_unique<bmi::member<Element, Key, &Element::first>, Compare>>,
-    typename Allocator::template rebind<Element>::other>;
-
 /**
- * a representation of a directory tree in memory.
- * This class is designed to be stored in shared memory.
+ * Compact representation of a directory tree node stored in shared memory:
+ *   - Single-copy node names: NodeMapT stores NodePtrT directly and extracts
+ *     keys via NodeNameKey (no duplicate StringT key per entry).
+ *   - Lazy leaf allocation: m_Nodes is an OffsetPtrT<NodeMapT> allocated only
+ *     when the first child is inserted (nullptr for all leaf file nodes).
  */
 template <typename NodeDataT>
 class DirectoryTree
@@ -184,38 +203,25 @@ class DirectoryTree
 public:
   struct CILess
   {
+    using is_transparent = void;
+
     template <typename U, typename V>
-    bool operator()(const U& lhs, const V& rhs) const
+    bool operator()(const U& lhs, const V& rhs) const noexcept
     {
-      const size_t lhsLength = getLength(lhs);
-      const size_t rhsLength = getLength(rhs);
-
-      const auto r =
-          _strnicmp(getCharPtr(lhs), getCharPtr(rhs), std::min(lhsLength, rhsLength));
-
-      if (r == 0) {
-        return lhsLength < rhsLength;
-      }
-
-      return (r < 0);
+      return utf8CompareCaseInsensitive(toView(lhs), toView(rhs)) < 0;
     }
 
   private:
-    const char* getCharPtr(const StringT& s) const { return s.c_str(); }
-
-    const char* getCharPtr(const std::string& s) const { return s.c_str(); }
-
-    const char* getCharPtr(const char* s) const { return s; }
-
-    const char* getCharPtr(std::string_view s) const { return s.data(); }
-
-    size_t getLength(const StringT& s) const { return s.size(); }
-
-    size_t getLength(const std::string& s) const { return s.size(); }
-
-    size_t getLength(const char* s) const { return strlen(s); }
-
-    size_t getLength(std::string_view s) const { return s.size(); }
+    static std::string_view toView(const StringT& s) noexcept
+    {
+      return {s.data(), s.size()};
+    }
+    static std::string_view toView(const std::string& s) noexcept { return s; }
+    static std::string_view toView(const char* s) noexcept
+    {
+      return s != nullptr ? std::string_view(s) : std::string_view{};
+    }
+    static std::string_view toView(std::string_view s) noexcept { return s; }
   };
 
   typedef DirectoryTree<NodeDataT> NodeT;
@@ -225,10 +231,22 @@ public:
   typedef bi::shared_ptr<NodeT, VoidAllocatorT, DeleterT> NodePtrT;
   typedef bi::weak_ptr<NodeT, VoidAllocatorT, DeleterT> WeakPtrT;
 
-  typedef bi::allocator<std::pair<const StringT, NodePtrT>, SegmentManagerT>
-      NodeEntryAllocatorT;
+  struct NodeNameKey
+  {
+    using result_type = std::string_view;
 
-  typedef mimap<StringT, NodePtrT, CILess, NodeEntryAllocatorT> NodeMapT;
+    result_type operator()(const NodePtrT& ptr) const noexcept
+    {
+      return ptr->nameView();
+    }
+  };
+
+  typedef typename VoidAllocatorT::template rebind<NodePtrT>::other NodePtrAllocatorT;
+
+  typedef bmi::multi_index_container<
+      NodePtrT, bmi::indexed_by<bmi::ordered_unique<NodeNameKey, CILess>>,
+      NodePtrAllocatorT>
+      NodeMapT;
   typedef typename NodeMapT::iterator file_iterator;
   typedef typename NodeMapT::const_iterator const_file_iterator;
 
@@ -244,20 +262,26 @@ public:
    **/
   DirectoryTree(std::string_view name, TreeFlags flags, const NodePtrT& parent,
                 const NodeDataT& data, const VoidAllocatorT& allocator)
-      : m_Parent(parent), m_Name(name.begin(), name.end(), allocator), m_Data(data),
-        m_Nodes(allocator), m_Flags(flags)
+      : m_Flags(flags),
+        m_Parent(parent),
+        m_Self(),
+        m_Name(name.begin(), name.end(), allocator),
+        m_Data(data),
+        m_Nodes(nullptr)
   {}
 
-  ~DirectoryTree() { m_Nodes.clear(); }
+  ~DirectoryTree()
+  {
+    if (m_Nodes != nullptr) {
+      m_Nodes->clear();
+      SegmentManagerT* segMgr = m_Name.get_allocator().get_segment_manager();
+      segMgr->destroy_ptr(m_Nodes.get());
+      m_Nodes = nullptr;
+    }
+  }
 
-  /**
-   * @return parent node
-   */
   NodePtrT parent() const { return m_Parent.lock(); }
 
-  /**
-   * @return the full path to the node
-   */
   fs::path path() const
   {
     if (m_Parent.lock().get() == nullptr) {
@@ -271,247 +295,330 @@ public:
     }
   }
 
-  /**
-   * @return data connected to this node
-   **/
   const NodeDataT& data() const { return m_Data; }
 
-  /**
-   * @return name of this node
-   */
   std::string name() const { return m_Name.c_str(); }
 
-  /**
-   * @brief setFlag change a flag for this node
-   * @param enabled new state for the specified flag
-   */
+  std::string_view nameView() const noexcept { return {m_Name.data(), m_Name.size()}; }
+
   void setFlag(TreeFlags flag, bool enabled = true)
   {
     m_Flags = enabled ? m_Flags | flag : m_Flags & ~flag;
   }
 
-  /**
-   * @return true if the specified flag is set, false otherwise
-   */
   bool hasFlag(TreeFlags flag) const { return (m_Flags & flag) != 0; }
 
-  /**
-   * @return true if this node is a directory, false if it's a regular file
-   */
   bool isDirectory() const { return hasFlag(FLAG_DIRECTORY); }
 
-  /**
-   * @return the number of subnodes (directly) below this one
-   */
-  size_t numNodes() const { return m_Nodes.size(); }
+  bool hasChildren() const noexcept { return m_Nodes != nullptr && !m_Nodes->empty(); }
 
-  /**
-   * @return number of nodes in this (sub-)tree including this one
-   */
+  size_t numNodes() const noexcept { return m_Nodes != nullptr ? m_Nodes->size() : 0; }
+
   size_t numNodesRecursive() const
   {
     size_t result = numNodes() + 1;
-
-    for (const auto& node : m_Nodes) {
-      result += node.second->numNodesRecursive();
+    if (m_Nodes != nullptr) {
+      for (const auto& child : *m_Nodes) {
+        result += child->numNodesRecursive();
+      }
     }
-
     return result;
   }
 
-  /**
-   * @brief find a node by its path
-   * @param path the path to look up
-   * @return a pointer to the node or a null ptr
-   */
+  template <typename Fn>
+  void forEachChild(Fn&& fn) const
+  {
+    if (m_Nodes != nullptr) {
+      for (const auto& child : *m_Nodes) {
+        fn(child);
+      }
+    }
+  }
+
+  // Zero-refcount, non-recursive iteration over direct children matching `pattern`.
+  // Fast paths:
+  //   - empty / "*" / "*.*": direct iteration
+  //   - no wildcards (*?<>"): single O(log N) lookup
+  //   - wildcard: linear scan with wildcard::Match
+  template <typename Fn>
+  void forEachDirectChildMatchingRaw(std::string_view pattern, Fn&& fn) const
+  {
+    if (m_Nodes == nullptr) {
+      return;
+    }
+    if (pattern.empty() || pattern == "*" || pattern == "*.*") {
+      for (const auto& child : *m_Nodes) {
+        fn(child.get().get());
+      }
+      return;
+    }
+    if (pattern.find_first_of("*?<>\"") == std::string_view::npos) {
+      auto it = m_Nodes->find(pattern);
+      if (it != m_Nodes->end()) {
+        fn((*it).get().get());
+      }
+      return;
+    }
+    for (const auto& child : *m_Nodes) {
+      if (wildcard::Match(child->nameView(), pattern)) {
+        fn(child.get().get());
+      }
+    }
+  }
+
+  NodePtrT findNode(std::string_view utf8Path)
+  {
+    DecomposablePathView dp(utf8Path);
+    return findNodeView(dp);
+  }
+
+  const NodePtrT findNode(std::string_view utf8Path) const
+  {
+    DecomposablePathView dp(utf8Path);
+    return findNodeView(dp);
+  }
+
+  NodePtrT findNode(const char* utf8Path)
+  {
+    return findNode(std::string_view(utf8Path ? utf8Path : ""));
+  }
+
+  const NodePtrT findNode(const char* utf8Path) const
+  {
+    return findNode(std::string_view(utf8Path ? utf8Path : ""));
+  }
+
+  template <typename Visitor>
+  void visitPath(std::string_view utf8Path, Visitor&& visitor) const
+  {
+    DecomposablePathView dp(utf8Path);
+    const NodeT* current = this;
+    while (!dp.current().empty() && current->m_Nodes != nullptr) {
+      auto subNode = current->m_Nodes->find(dp.current());
+      if (subNode == current->m_Nodes->end()) {
+        break;
+      }
+      visitor(*subNode);
+      current = (*subNode).get().get();
+      if (!dp.next()) {
+        break;
+      }
+    }
+  }
+
+  // Zero-refcount raw pointer lookup: never copies bi::shared_ptr or mutates
+  // SHM control-block refcounts (safe for lock-free/seqlock readers).
+  const NodeT* findNodeRaw(std::string_view utf8Path) const noexcept
+  {
+    DecomposablePathView dp(utf8Path);
+    if (dp.current().empty()) {
+      return nullptr;
+    }
+    const NodeT* current = this;
+    for (;;) {
+      if (current->m_Nodes == nullptr) {
+        return nullptr;
+      }
+      auto subNode = current->m_Nodes->find(dp.current());
+      if (subNode == current->m_Nodes->end()) {
+        return nullptr;
+      }
+      const NodeT* raw = (*subNode).get().get();
+      if (!dp.next()) {
+        return raw;
+      }
+      current = raw;
+    }
+  }
+
+  // Zero-refcount raw pointer visitor traversal along a UTF-8 path view.
+  template <typename Visitor>
+  void visitPathRaw(std::string_view utf8Path, Visitor&& visitor) const
+  {
+    DecomposablePathView dp(utf8Path);
+    const NodeT* current = this;
+    while (!dp.current().empty() && current->m_Nodes != nullptr) {
+      auto subNode = current->m_Nodes->find(dp.current());
+      if (subNode == current->m_Nodes->end()) {
+        break;
+      }
+      const NodeT* raw = (*subNode).get().get();
+      visitor(raw);
+      current = raw;
+      if (!dp.next()) {
+        break;
+      }
+    }
+  }
+
   NodePtrT findNode(const fs::path& path)
   {
     fs::path::iterator iter = path.begin();
     return findNode(path, iter);
   }
 
-  /**
-   * @brief find a node by its path
-   * @param path the path to look up
-   * @return a pointer to the node or a null ptr
-   */
   const NodePtrT findNode(const fs::path& path) const
   {
     fs::path::iterator iter = path.begin();
     return findNode(path, iter);
   }
 
-  /**
-   * @brief visit the nodes along the specified path (in order) calling the visitor for
-   * each
-   * @param path the path to visit
-   * @param visitor a function called for each node
-   */
   void visitPath(const fs::path& path, const VisitorFunction& visitor) const
   {
     fs::path::iterator iter = path.begin();
     visitPath(path, iter, visitor);
   }
 
-  /**
-   * @brief retrieve a node by the specified name
-   * @param name name of the node
-   * @return the node found or an empty pointer if no such node was found
-   */
   NodePtrT node(std::string_view name, MissingThrowT) const
   {
-    auto iter = m_Nodes.find(name);
-
-    if (iter != m_Nodes.end()) {
-      return iter->second;
-    } else {
-      USVFS_THROW_EXCEPTION(node_missing_error());
+    if (m_Nodes != nullptr) {
+      auto iter = m_Nodes->find(name);
+      if (iter != m_Nodes->end()) {
+        return *iter;
+      }
     }
+    USVFS_THROW_EXCEPTION(node_missing_error());
   }
 
-  /**
-   * @brief retrieve a node by the specified name
-   * @param name name of the node
-   * @return the node found or an empty pointer if no such node was found
-   */
   NodePtrT node(std::string_view name)
   {
-    auto iter = m_Nodes.find(name);
-
-    if (iter != m_Nodes.end()) {
-      return iter->second;
-    } else {
+    if (m_Nodes == nullptr) {
       return NodePtrT();
     }
+    auto iter = m_Nodes->find(name);
+    return iter != m_Nodes->end() ? *iter : NodePtrT();
   }
 
-  /**
-   * @brief retrieve a node by the specified name
-   * @param name name of the node
-   * @return the node found or an empty pointer if no such node was found
-   */
   const NodePtrT node(std::string_view name, MissingThrowT)
   {
-    auto iter = m_Nodes.find(name);
-
-    if (iter != m_Nodes.end()) {
-      return iter->second;
-    } else {
-      USVFS_THROW_EXCEPTION(node_missing_error());
+    if (m_Nodes != nullptr) {
+      auto iter = m_Nodes->find(name);
+      if (iter != m_Nodes->end()) {
+        return *iter;
+      }
     }
+    USVFS_THROW_EXCEPTION(node_missing_error());
   }
 
-  /**
-   * @brief retrieve a node by the specified name
-   * @param name name of the node
-   * @return the node found or an empty pointer if no such node was found
-   */
   const NodePtrT node(std::string_view name) const
   {
-    auto iter = m_Nodes.find(name);
-
-    if (iter != m_Nodes.end()) {
-      return iter->second;
-    } else {
+    if (m_Nodes == nullptr) {
       return NodePtrT();
     }
+    auto iter = m_Nodes->find(name);
+    return iter != m_Nodes->end() ? *iter : NodePtrT();
   }
 
-  /**
-   * @brief test if a node by the specified name exists
-   * @param name name of the node
-   * @return true if the node exists, false otherwise
-   */
   bool exists(std::string_view name) const
   {
-    return m_Nodes.find(name) != m_Nodes.end();
+    return m_Nodes != nullptr && m_Nodes->find(name) != m_Nodes->end();
   }
 
-  /**
-   * @brief find all matches for a pattern
-   * @param pattern the pattern to look for
-   * @return a vector of the found nodes
-   */
   std::vector<NodePtrT> find(const std::string& pattern) const
   {
-    // determine if there is a prefix in the pattern that indicates a specific
-    // directory.
-    size_t fixedPart = pattern.find_first_of("*?");
-
-    if (fixedPart == 0)
-      fixedPart = std::string::npos;
-    if (fixedPart != std::string::npos)
-      fixedPart = pattern.find_last_of(R"(\/)", fixedPart);
-
     std::vector<NodePtrT> result;
+    const std::string_view patView(pattern);
+    if (m_Nodes == nullptr) {
+      return result;
+    }
+
+    // Fast path: exact leaf lookup with no wildcards or path separators.
+    if (!patView.empty() && patView.find_first_of("*?<>\"/\\") == std::string_view::npos) {
+      auto it = m_Nodes->find(patView);
+      if (it != m_Nodes->end()) {
+        result.push_back(*it);
+      }
+      return result;
+    }
+
+    size_t fixedPart = pattern.find_first_of("*?<>\"");
+
+    if (fixedPart == 0) {
+      fixedPart = std::string::npos;
+    }
+    if (fixedPart != std::string::npos) {
+      fixedPart = pattern.find_last_of(R"(\/)", fixedPart);
+    }
 
     if (fixedPart != std::string::npos) {
-      // if there is a prefix, search for the node representing that path and
-      // search only on that
-      NodePtrT node = findNode(fs::path(pattern.substr(0, fixedPart)));
-      if (node.get() != nullptr) {
-        node->findLocal(result, pattern.substr(fixedPart + 1));
+      NodePtrT n = findNode(patView.substr(0, fixedPart));
+      if (n.get() != nullptr) {
+        n->findLocal(result, patView.substr(fixedPart + 1));
       }
     } else {
-      findLocal(result, pattern);
+      findLocal(result, patView);
     }
 
     return result;
   }
 
-  /**
-   * @return an iterator to the first leaf
-   **/
-  file_iterator filesBegin() { return m_Nodes.begin(); }
+  file_iterator filesBegin()
+  {
+    return m_Nodes != nullptr ? m_Nodes->begin() : file_iterator{};
+  }
+  const_file_iterator filesBegin() const
+  {
+    return m_Nodes != nullptr ? m_Nodes->begin() : const_file_iterator{};
+  }
+  file_iterator filesEnd()
+  {
+    return m_Nodes != nullptr ? m_Nodes->end() : file_iterator{};
+  }
+  const_file_iterator filesEnd() const
+  {
+    return m_Nodes != nullptr ? m_Nodes->end() : const_file_iterator{};
+  }
 
-  /**
-   * @return a const iterator to the first leaf
-   **/
-  const_file_iterator filesBegin() const { return m_Nodes.begin(); }
+  file_iterator erase(file_iterator iter)
+  {
+    return m_Nodes != nullptr ? m_Nodes->erase(iter) : file_iterator{};
+  }
 
-  /**
-   * @return an iterator one past the last leaf
-   **/
-  file_iterator filesEnd() { return m_Nodes.end(); }
-
-  /**
-   * @return a const iterator one past the last leaf
-   **/
-  const_file_iterator filesEnd() const { return m_Nodes.end(); }
-
-  /**
-   * @brief erase the leaf at the specified iterator
-   * @return an iterator to the following file
-   **/
-  file_iterator erase(file_iterator iter) { return m_Nodes.erase(iter); }
-
-  /**
-   * @brief clear all nodes
-   */
-  void clear() { m_Nodes.clear(); }
+  void clear()
+  {
+    if (m_Nodes != nullptr) {
+      m_Nodes->clear();
+    }
+  }
 
   void removeFromTree()
   {
     if (auto par = parent()) {
-      spdlog::get("usvfs")->info("remove from tree {}", m_Name.c_str());
-      auto self = par->m_Nodes.find(m_Name.c_str());
-      if (self != par->m_Nodes.end()) {
-        par->erase(self);
-      } else {
-        // trying to remove a node that does not exist, most likely because it was
-        // already removed in a lower level call. this is known to happen when MoveFile
-        // has the MOVEFILE_COPY_ALLOWED flag and moving a mapped file.
-        spdlog::get("usvfs")->warn("Failed to remove inexisting node from tree: {}",
-                                   m_Name.c_str());
+      if (par->m_Nodes != nullptr) {
+        auto self = par->m_Nodes->find(nameView());
+        if (self != par->m_Nodes->end()) {
+          par->erase(self);
+        }
       }
     }
   }
 
-  PRIVATE : void set(StringT key, const NodePtrT& value)
+  PRIVATE : NodeMapT* ensureNodes()
   {
-    auto res = m_Nodes.emplace(std::move(key), value);
+    if (m_Nodes == nullptr) {
+      SegmentManagerT* segMgr = m_Name.get_allocator().get_segment_manager();
+      m_Nodes                 = segMgr->construct<NodeMapT>(bi::anonymous_instance)(
+          VoidAllocatorT(segMgr));
+    }
+    return m_Nodes.get();
+  }
+
+  void set(const NodePtrT& value)
+  {
+    NodeMapT* nodes = ensureNodes();
+    auto res        = nodes->emplace(value);
     if (!res.second) {
-      res.first->second = value;
+      nodes->replace(res.first, value);
+    }
+  }
+
+  // O(1) amortized hint-end insert used by copyTree() when copying sorted children.
+  void setHintEnd(const NodePtrT& value)
+  {
+    NodeMapT* nodes = ensureNodes();
+    auto res        = nodes->emplace_hint(nodes->end(), value);
+    if (res->get() != value.get()) {
+      nodes->replace(res, value);
     }
   }
 
@@ -524,83 +631,113 @@ public:
     }
   }
 
+  NodePtrT findNodeView(DecomposablePathView& dp)
+  {
+    if (dp.current().empty()) {
+      return NodePtrT();
+    }
+    NodeT* current = this;
+    for (;;) {
+      if (current->m_Nodes == nullptr) {
+        return NodePtrT();
+      }
+      auto subNode = current->m_Nodes->find(dp.current());
+      if (subNode == current->m_Nodes->end()) {
+        return NodePtrT();
+      }
+      if (!dp.next()) {
+        return *subNode;
+      }
+      current = (*subNode).get().get();
+    }
+  }
+
+  const NodePtrT findNodeView(DecomposablePathView& dp) const
+  {
+    if (dp.current().empty()) {
+      return NodePtrT();
+    }
+    const NodeT* current = this;
+    for (;;) {
+      if (current->m_Nodes == nullptr) {
+        return NodePtrT();
+      }
+      auto subNode = current->m_Nodes->find(dp.current());
+      if (subNode == current->m_Nodes->end()) {
+        return NodePtrT();
+      }
+      if (!dp.next()) {
+        return *subNode;
+      }
+      current = (*subNode).get().get();
+    }
+  }
+
   NodePtrT findNode(const fs::path& name, fs::path::iterator& iter)
   {
-    std::string l = iter->string();
-    auto subNode  = m_Nodes.find(iter->string());
+    if (m_Nodes == nullptr) {
+      return NodePtrT();
+    }
+    auto subNode = m_Nodes->find(std::string_view(iter->string()));
     advanceIter(iter, name.end());
 
     if (iter == name.end()) {
-      // last name component, should be a local node
-      if (subNode != m_Nodes.end()) {
-        return subNode->second;
-      } else {
-        return NodePtrT();
-      }
-    } else {
-      if (subNode != m_Nodes.end()) {
-        return subNode->second->findNode(name, iter);
-      } else {
-        return NodePtrT();
-      }
+      return subNode != m_Nodes->end() ? *subNode : NodePtrT();
     }
+    return subNode != m_Nodes->end() ? (*subNode)->findNode(name, iter) : NodePtrT();
   }
 
   const NodePtrT findNode(const fs::path& name, fs::path::iterator& iter) const
   {
-    auto subNode = m_Nodes.find(iter->string());
+    if (m_Nodes == nullptr) {
+      return NodePtrT();
+    }
+    auto subNode = m_Nodes->find(std::string_view(iter->string()));
     advanceIter(iter, name.end());
 
     if (iter == name.end()) {
-      // last name component, should be a local node
-      if (subNode != m_Nodes.end()) {
-        return subNode->second;
-      } else {
-        return NodePtrT();
-      }
-    } else {
-      if (subNode != m_Nodes.end()) {
-        return subNode->second->findNode(name, iter);
-      } else {
-        return NodePtrT();
-      }
+      return subNode != m_Nodes->end() ? *subNode : NodePtrT();
     }
+    return subNode != m_Nodes->end() ? (*subNode)->findNode(name, iter) : NodePtrT();
   }
 
   void visitPath(const fs::path& path, fs::path::iterator& iter,
                  const VisitorFunction& visitor) const
   {
-    auto subNode = m_Nodes.find(iter->string());
+    if (m_Nodes == nullptr) {
+      return;
+    }
+    auto subNode = m_Nodes->find(std::string_view(iter->string()));
 
-    if (subNode != m_Nodes.end()) {
-      visitor(subNode->second);
+    if (subNode != m_Nodes->end()) {
+      visitor(*subNode);
       advanceIter(iter, path.end());
       if (iter != path.end()) {
-        subNode->second->visitPath(path, iter, visitor);
+        (*subNode)->visitPath(path, iter, visitor);
       }
     }
   }
 
-  void findLocal(std::vector<NodePtrT>& output, const std::string& pattern) const
+  void findLocal(std::vector<NodePtrT>& output, std::string_view pattern) const
   {
-    for (auto iter = m_Nodes.begin(); iter != m_Nodes.end(); ++iter) {
-      LPCSTR remainder = nullptr;
-
+    if (m_Nodes == nullptr) {
+      return;
+    }
+    for (const auto& child : *m_Nodes) {
       if (pattern.size() > 1 && (pattern[0] == '*') &&
-          ((pattern[1] == '/') || (pattern[1] == '\\')) &&
-          iter->second->isDirectory()) {
-        // the star may represent a directory (one directory level, not
-        // multiple!), search in subdirectory
-        iter->second->findLocal(output, pattern.substr(1));
-      } else if ((remainder = wildcard::PartialMatch(iter->second->name().c_str(),
-                                                     pattern.c_str())) != nullptr) {
-        if ((*remainder == '\0') || (strcmp(remainder, "*") == 0)) {
-          NodePtrT node = iter->second;
-          output.push_back(node);
-        }
+          ((pattern[1] == '/') || (pattern[1] == '\\')) && child->isDirectory()) {
+        child->findLocal(output, pattern.substr(1));
+      } else {
+        const std::string_view remainder =
+            wildcard::PartialMatch(child->nameView(), pattern);
+        if (remainder.data() != nullptr) {
+          if (remainder.empty() || remainder == "*") {
+            output.push_back(child);
+          }
 
-        if (iter->second->isDirectory()) {
-          iter->second->findLocal(output, remainder);
+          if (!remainder.empty() && child->isDirectory()) {
+            child->findLocal(output, remainder);
+          }
         }
       }
     }
@@ -614,16 +751,19 @@ public:
   StringT m_Name;
   NodeDataT m_Data;
 
-  NodeMapT m_Nodes;
+  OffsetPtrT<NodeMapT> m_Nodes;
 };
+
+// bi::offset_ptr<T, int32_t, uint64_t> stores a uint64_t offset: 8 bytes on x86 and x64.
+static_assert(sizeof(OffsetPtrT<void>) == 8, "OffsetPtrT must be 8 bytes on x86/x64");
 
 template <typename NodeDataT>
 void dumpTree(std::ostream& stream, const DirectoryTree<NodeDataT>& tree, int level = 0)
 {
   stream << std::string(level, ' ') << tree.name() << " -> " << tree.data() << "\n";
-  for (auto iter = tree.filesBegin(); iter != tree.filesEnd(); ++iter) {
-    dumpTree<NodeDataT>(stream, *iter->second, level + 1);
-  }
+  tree.forEachChild([&](const typename DirectoryTree<NodeDataT>::NodePtrT& child) {
+    dumpTree<NodeDataT>(stream, *child, level + 1);
+  });
 }
 
 }  // namespace usvfs::shared

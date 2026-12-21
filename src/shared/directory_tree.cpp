@@ -35,9 +35,14 @@ fs::path::iterator nextIter(const fs::path::iterator& iter,
 void advanceIter(fs::path::iterator& iter, const fs::path::iterator& end)
 {
   ++iter;
-  while (iter != end && (iter->wstring() == L"/" || iter->wstring() == L"\\" ||
-                         iter->wstring() == L"."))
-    ++iter;
+  while (iter != end) {
+    const auto& s = iter->native();
+    if (s == L"/" || s == L"\\" || s == L".") {
+      ++iter;
+    } else {
+      break;
+    }
+  }
 }
 
 }  // namespace usvfs::shared
