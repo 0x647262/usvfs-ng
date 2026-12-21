@@ -925,21 +925,28 @@ TEST_F(USVFSTest, MoveFileExWDelayUntilRebootNullDestinationDoesNotCrash)
   std::unique_ptr<usvfs::HookContext> ctx(
       usvfsCreateHookContext(*params, ::GetModuleHandle(nullptr)));
 
-  // Use a non-existent path so no persistent reboot rename entry is registered.
+  // MoveFileExW(..., nullptr, MOVEFILE_DELAY_UNTIL_REBOOT) fails with
+  // ERROR_ACCESS_DENIED for non-elevated callers, and succeeds (TRUE) for
+  // elevated/Admin callers even on nonexistent paths. In both cases the hook
+  // must not crash on nullptr lpNewFileName and must leave the VFS tree intact.
   const wchar_t* missingSrc = L"C:\\usvfs_nonexistent_delay_reboot_file.tmp";
   ::SetLastError(ERROR_SUCCESS);
-  EXPECT_FALSE(
-      usvfs::hook_MoveFileExW(missingSrc, nullptr, MOVEFILE_DELAY_UNTIL_REBOOT));
+  const BOOL missingRes =
+      usvfs::hook_MoveFileExW(missingSrc, nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+  if (!missingRes) {
+    EXPECT_NE(ERROR_SUCCESS, ::GetLastError());
+  }
 
-  // Also test a mapped virtual file pointing to a nonexistent backing path so
-  // HKLM\PendingFileRenameOperations is never polluted even when elevated.
   const wchar_t* virtPath = L"C:\\usvfs_virtual_delay_reboot_file.tmp";
   ctx->redirectionTable().addFile(
       virtPath,
       usvfs::RedirectionDataLocal(R"(C:\usvfs_nonexistent_backing_delay_reboot.tmp)"));
   ::SetLastError(ERROR_SUCCESS);
-  EXPECT_FALSE(usvfs::hook_MoveFileExW(virtPath, nullptr, MOVEFILE_DELAY_UNTIL_REBOOT));
-  EXPECT_NE(ERROR_SUCCESS, ::GetLastError());
+  const BOOL virtRes =
+      usvfs::hook_MoveFileExW(virtPath, nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+  if (!virtRes) {
+    EXPECT_NE(ERROR_SUCCESS, ::GetLastError());
+  }
 
   bool stillMapped = false;
   ctx->redirectionTable().withReadLock([&]() {
@@ -1430,10 +1437,12 @@ TEST_F(USVFSTest, PrivateProfileDriveRelativeNonReroutedAndUnicodeFallback)
   std::memset(secBuf, 0xCC, sizeof(secBuf));
   const DWORD secLen = usvfs::hook_GetPrivateProfileSectionA(
       "Main", secBuf, static_cast<DWORD>(sizeof(secBuf)), uniVirtA.c_str());
-  ASSERT_GT(secLen, 0u);
-  ASSERT_LT(secLen + 1, sizeof(secBuf));
+  ASSERT_GT(secLen, 1u);
+  ASSERT_LT(secLen, sizeof(secBuf));
+  // GetPrivateProfileSectionA returns the char count excluding the final NUL,
+  // so the double-NUL terminator sits at secBuf[secLen - 1] and secBuf[secLen].
+  EXPECT_EQ('\0', secBuf[secLen - 1]);
   EXPECT_EQ('\0', secBuf[secLen]);
-  EXPECT_EQ('\0', secBuf[secLen + 1]);
   std::vector<std::string> entries;
   for (size_t pos = 0; pos < secLen;) {
     const std::string item(secBuf + pos);
