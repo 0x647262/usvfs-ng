@@ -40,12 +40,16 @@
       "name": "vcpkg-dev"
     },
     {
-      "binaryDir": "${sourceDir}/vsbuild64",
+      "binaryDir": "${sourceDir}/build/x64",
       "architecture": {
         "strategy": "set",
         "value": "x64"
       },
       "cacheVariables": {
+        "CMAKE_INSTALL_PREFIX": {
+          "type": "PATH",
+          "value": "${sourceDir}/build/install"
+        },
         "VCPKG_TARGET_TRIPLET": {
           "type": "STRING",
           "value": "x64-windows-static-md"
@@ -55,12 +59,16 @@
       "name": "windows-x64"
     },
     {
-      "binaryDir": "${sourceDir}/vsbuild32",
+      "binaryDir": "${sourceDir}/build/x86",
       "architecture": {
         "strategy": "set",
         "value": "Win32"
       },
       "cacheVariables": {
+        "CMAKE_INSTALL_PREFIX": {
+          "type": "PATH",
+          "value": "${sourceDir}/build/install"
+        },
         "VCPKG_TARGET_TRIPLET": {
           "type": "STRING",
           "value": "x86-windows-static-md"
@@ -86,6 +94,24 @@
     {
       "inherits": ["vs2022-windows", "windows-x86"],
       "name": "vs2022-windows-x86"
+    },
+    {
+      "cacheVariables": {
+        "CMAKE_CXX_FLAGS": "/EHsc /MP /W4"
+      },
+      "generator": "Visual Studio 18 2026",
+      "inherits": ["cmake-dev", "vcpkg-dev"],
+      "hidden": true,
+      "name": "vs2026-windows",
+      "toolset": "v145"
+    },
+    {
+      "inherits": ["vs2026-windows", "windows-x64"],
+      "name": "vs2026-windows-x64"
+    },
+    {
+      "inherits": ["vs2026-windows", "windows-x86"],
+      "name": "vs2026-windows-x86"
     }
   ],
   "buildPresets": [
@@ -96,6 +122,14 @@
     {
       "name": "vs2022-windows-x86",
       "configurePreset": "vs2022-windows-x86"
+    },
+    {
+      "name": "vs2026-windows-x64",
+      "configurePreset": "vs2026-windows-x64"
+    },
+    {
+      "name": "vs2026-windows-x86",
+      "configurePreset": "vs2026-windows-x86"
     }
   ],
   "version": 3

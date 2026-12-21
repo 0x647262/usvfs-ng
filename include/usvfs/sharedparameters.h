@@ -21,6 +21,10 @@ private:
   shared::StringT m_libraryPath;
 };
 
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4251)
+#endif
 class DLLEXPORT SharedParameters
 {
 public:
@@ -108,5 +112,8 @@ private:
   DirectorySkipList m_directorySkipList;
   ForcedLibraries m_forcedLibraries;
 };
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 }  // namespace usvfs

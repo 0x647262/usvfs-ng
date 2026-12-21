@@ -55,19 +55,45 @@ path path_of_test_bin(const path& relative)
   return relative.empty() ? base.parent_path() : base.parent_path() / relative;
 }
 
+namespace
+{
+
+path find_repo_root()
+{
+  path dir = path_of_test_bin();
+  while (!dir.empty()) {
+    if (std::filesystem::exists(dir / "test" / "fixtures")) {
+      return dir;
+    }
+    const path parent = dir.parent_path();
+    if (parent == dir) {
+      break;
+    }
+    dir = parent;
+  }
+  return path_of_test_bin().parent_path().parent_path();
+}
+
+}  // namespace
+
 path path_of_test_temp(const path& relative)
 {
-  return path_of_test_bin().parent_path() / "temp" / relative;
+  return find_repo_root() / "build" / "test" / "temp" / relative;
 }
 
 path path_of_test_fixtures(const path& relative)
 {
-  return path_of_test_bin().parent_path() / "fixtures" / relative;
+  return find_repo_root() / "test" / "fixtures" / relative;
 }
 
 path path_of_usvfs_lib(const path& relative)
 {
-  return path_of_test_bin().parent_path().parent_path() / "lib" / relative;
+  const path root           = find_repo_root();
+  const path buildCandidate = root / "build" / relative;
+  if (std::filesystem::exists(buildCandidate)) {
+    return buildCandidate;
+  }
+  return root / "lib" / relative;
 }
 
 std::string platform_dependant_executable(const char* name, const char* ext,
