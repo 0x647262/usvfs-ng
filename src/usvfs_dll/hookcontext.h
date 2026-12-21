@@ -38,7 +38,7 @@ class DLLEXPORT SharedParameters;
 
 namespace detail
 {
-HANDLE getSharedParametersMutex(std::string_view instanceName) noexcept;
+  HANDLE getSharedParametersMutex(std::string_view instanceName) noexcept;
 }  // namespace detail
 
 void prepareProcessExit();

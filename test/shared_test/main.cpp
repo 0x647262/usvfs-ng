@@ -169,13 +169,11 @@ TEST(WildcardTest, CaseInsensitiveAndEdgeCases)
 TEST(WildcardTest, PathologicalBacktracking)
 {
   // Would hang or blow the call stack with the old recursive matcher.
-  const std::string input = std::string(64, 'a') + 'b';
-  const std::string pattern =
-      "a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*c";
+  const std::string input   = std::string(64, 'a') + 'b';
+  const std::string pattern = "a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*c";
   EXPECT_FALSE(wildcard::Match(input.c_str(), pattern.c_str()));
 
-  const std::string matchingPattern =
-      "a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*b";
+  const std::string matchingPattern = "a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*b";
   EXPECT_TRUE(wildcard::Match(input.c_str(), matchingPattern.c_str()));
   EXPECT_TRUE(wildcard::Match(input, matchingPattern));
 }
@@ -220,8 +218,8 @@ TEST(WildcardTest, DosWildcardsAndNonAscii)
                               L"\u043F\u0440\u0438\u0432\u0435\u0442.ltx"));
 
   // Polynomial time on pathological DOS_STAR pattern.
-  const std::string input   = std::string(64, 'a') + 'b';
-  const std::string badPat  = "a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<c";
+  const std::string input  = std::string(64, 'a') + 'b';
+  const std::string badPat = "a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<a<c";
   EXPECT_FALSE(wildcard::Match(input, badPat));
 }
 
@@ -293,8 +291,7 @@ TEST(LogfmtTest, FormattingSanitizationAndHookPassthrough)
   EXPECT_NE(line.find("logger=usvfs"), std::string::npos);
   EXPECT_NE(line.find("msg=\"hello world\""), std::string::npos);
 
-  spdlog::details::log_msg hookMsg(spdlog::string_view_t("hooks"),
-                                   spdlog::level::debug,
+  spdlog::details::log_msg hookMsg(spdlog::string_view_t("hooks"), spdlog::level::debug,
                                    "hook=NtCreateFile FileHandle=0x40");
   usvfs::log::formatLogfmtLine(hookMsg, "hook=NtCreateFile FileHandle=0x40", line);
   EXPECT_NE(line.find("hook=NtCreateFile FileHandle=0x40"), std::string::npos);
@@ -506,8 +503,8 @@ TEST(DirectoryTreeTest, InternedPrefixesSurviveSHMGrowth)
   UniqueShmGuard shm;
   ContainerType tree(shm, 4096);
 
-  const uint32_t p0 = tree.internPrefix(R"(C:\Mods\ModA\textures\)");
-  const uint32_t p1 = tree.internPrefix(R"(C:\Mods\ModB\meshes\)");
+  const uint32_t p0    = tree.internPrefix(R"(C:\Mods\ModA\textures\)");
+  const uint32_t p1    = tree.internPrefix(R"(C:\Mods\ModB\meshes\)");
   const uint32_t p0Dup = tree.internPrefix(R"(C:\Mods\ModA\textures\)");
   EXPECT_EQ(p0, p0Dup);
   EXPECT_NE(p0, p1);
@@ -561,8 +558,8 @@ TEST(ShmLogChannelTest, RingOverflowEmitsLogfmtDropNotice)
   EXPECT_EQ(kCap + 1, popped.size());
   EXPECT_EQ("level=info logger=usvfs msg=\"entry_" + std::to_string(kExtra) + "\"",
             popped[1]);
-  EXPECT_EQ("level=info logger=usvfs msg=\"entry_" +
-                std::to_string(kCap + kExtra - 1) + "\"",
+  EXPECT_EQ("level=info logger=usvfs msg=\"entry_" + std::to_string(kCap + kExtra - 1) +
+                "\"",
             popped.back());
 }
 
@@ -579,8 +576,7 @@ TEST(ShmLogChannelTest, LongMessageTruncatedSafelyToSlotBoundary)
   raw += '"';
 
   char truncated[sizeof(usvfs::detail::ShmLogSlot::data)]{};
-  const size_t n =
-      usvfs::log::truncateLogfmtLine(raw, sizeof(truncated), truncated);
+  const size_t n = usvfs::log::truncateLogfmtLine(raw, sizeof(truncated), truncated);
   ASSERT_LE(n, sizeof(usvfs::detail::ShmLogSlot::data));
   ASSERT_TRUE(channel.push(truncated, n));
 

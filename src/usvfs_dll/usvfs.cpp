@@ -363,8 +363,9 @@ BOOL WINAPI usvfsConnectVFS(const usvfsParameters* params)
   ensureTempLogger();
   try {
     usvfsDisconnectVFS();
-    auto runtime               = std::make_shared<VfsRuntime>();
-    runtime->standaloneContext = std::make_unique<usvfs::HookContext>(*params, g_DllModule);
+    auto runtime = std::make_shared<VfsRuntime>();
+    runtime->standaloneContext =
+        std::make_unique<usvfs::HookContext>(*params, g_DllModule);
     ::AcquireSRWLockExclusive(&g_RuntimeLock);
     g_Runtime = std::move(runtime);
     ::ReleaseSRWLockExclusive(&g_RuntimeLock);
@@ -572,7 +573,8 @@ BOOL WINAPI usvfsCreateProcessHooked(LPCWSTR lpApplicationName, LPWSTR lpCommand
     std::wstring applicationDirPath = winapi::wide::getModuleFileName(g_DllModule);
     boost::filesystem::path p(applicationDirPath);
     try {
-      usvfs::injectProcess(p.parent_path().wstring(), callParams, *lpProcessInformation);
+      usvfs::injectProcess(p.parent_path().wstring(), callParams,
+                           *lpProcessInformation);
     } catch (const std::exception& e) {
       spdlog::get("usvfs")->error("failed to inject: {}", e.what());
       logExtInfo(e, LogLevel::Error);
@@ -733,7 +735,7 @@ VOID WINAPI usvfsPrintDebugInfo()
     return;
   }
 
-  auto ctx = usvfs::HookContext::readAccess("usvfsPrintDebugInfo");
+  auto ctx                  = usvfs::HookContext::readAccess("usvfsPrintDebugInfo");
   const std::string shmName = ctx->redirectionTable().shmName();
   spdlog::get("usvfs")->warn("===== debug {} =====", shmName);
   void* buffer      = nullptr;
@@ -758,8 +760,8 @@ VOID WINAPI usvfsPrintDebugInfo()
     spdlog::get("usvfs")->info("{}", temp.str());
   }
   if (bufferSize > kMaxDumpBytes) {
-    spdlog::get("usvfs")->warn("... truncated debug dump ({} of {} bytes)",
-                               dumpSize, bufferSize);
+    spdlog::get("usvfs")->warn("... truncated debug dump ({} of {} bytes)", dumpSize,
+                               bufferSize);
   }
   spdlog::get("usvfs")->warn("===== / debug {} =====", shmName);
 }

@@ -58,21 +58,21 @@ path path_of_test_bin(const path& relative)
 namespace
 {
 
-path find_repo_root()
-{
-  path dir = path_of_test_bin();
-  while (!dir.empty()) {
-    if (std::filesystem::exists(dir / "test" / "fixtures")) {
-      return dir;
+  path find_repo_root()
+  {
+    path dir = path_of_test_bin();
+    while (!dir.empty()) {
+      if (std::filesystem::exists(dir / "test" / "fixtures")) {
+        return dir;
+      }
+      const path parent = dir.parent_path();
+      if (parent == dir) {
+        break;
+      }
+      dir = parent;
     }
-    const path parent = dir.parent_path();
-    if (parent == dir) {
-      break;
-    }
-    dir = parent;
+    return path_of_test_bin().parent_path().parent_path();
   }
-  return path_of_test_bin().parent_path().parent_path();
-}
 
 }  // namespace
 

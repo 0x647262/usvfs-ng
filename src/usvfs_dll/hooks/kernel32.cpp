@@ -151,7 +151,8 @@ DWORD getModuleFileNameImpl(HMODULE hModule, CharT* lpFilename, DWORD nSize,
 
     LOG_CALL()
         .PARAM(hModule)
-        .addParam("lpFilename", static_cast<const CharT*>(res != 0UL ? lpFilename : nullptr))
+        .addParam("lpFilename",
+                  static_cast<const CharT*>(res != 0UL ? lpFilename : nullptr))
         .PARAM(nSize)
         .PARAM(res)
         .PARAM(callContext.lastError());
@@ -200,7 +201,7 @@ bool wideToAnsiSafeForWin32(LPCWSTR widePath, std::string& outNarrow)
   if (widePath == nullptr || widePath[0] == L'\0') {
     return true;
   }
-  const UINT cp = ::AreFileApisANSI() ? ::GetACP() : ::GetOEMCP();
+  const UINT cp   = ::AreFileApisANSI() ? ::GetACP() : ::GetOEMCP();
   auto tryConvert = [cp](LPCWSTR src, BOOL& usedDefault) -> std::string {
     usedDefault = FALSE;
     // WideCharToMultiByte rejects non-null lpUsedDefaultChar when cp == CP_UTF8.
@@ -211,7 +212,7 @@ bool wideToAnsiSafeForWin32(LPCWSTR widePath, std::string& outNarrow)
       return {};
     }
     std::string out(static_cast<size_t>(needed), '\0');
-    usedDefault = FALSE;
+    usedDefault       = FALSE;
     const int written = ::WideCharToMultiByte(cp, 0, src, -1, out.data(), needed,
                                               nullptr, pUsedDefault);
     if (written <= 1) {
@@ -236,8 +237,7 @@ bool wideToAnsiSafeForWin32(LPCWSTR widePath, std::string& outNarrow)
       shortW.assign(stackShort, shortLen);
     } else if (shortLen >= MAX_PATH) {
       shortW.resize(static_cast<size_t>(shortLen) + 1);
-      const DWORD copied =
-          ::GetShortPathNameW(candidate, shortW.data(), shortLen + 1);
+      const DWORD copied = ::GetShortPathNameW(candidate, shortW.data(), shortLen + 1);
       if (copied > 0 && copied <= shortLen) {
         shortW.resize(copied);
       } else {
@@ -270,7 +270,7 @@ bool wideToAnsiSafeForWin32(LPCWSTR widePath, std::string& outNarrow)
     const std::wstring leafW(fullView.substr(sep + 1));
     std::string shortParent;
     if (tryShortPath(parentW.c_str())) {
-      shortParent = std::move(outNarrow);
+      shortParent            = std::move(outNarrow);
       BOOL leafUsedDefault   = FALSE;
       std::string leafNarrow = tryConvert(leafW.c_str(), leafUsedDefault);
       if (!leafUsedDefault && !leafNarrow.empty()) {
@@ -298,8 +298,7 @@ std::wstring ansiToWideOpt(LPCSTR s)
 // Converts a single- or double-NUL-terminated wide result buffer from
 // GetPrivateProfileStringW / GetPrivateProfileSectionW back to ANSI.
 DWORD copyWideIniResultToAnsi(const std::wstring& wideOut, DWORD wideChars,
-                              bool doubleNull, LPSTR lpReturnedString,
-                              DWORD nSize)
+                              bool doubleNull, LPSTR lpReturnedString, DWORD nSize)
 {
   if (lpReturnedString == nullptr || nSize == 0) {
     return 0;
@@ -310,19 +309,19 @@ DWORD copyWideIniResultToAnsi(const std::wstring& wideOut, DWORD wideChars,
       lpReturnedString[0] = '\0';
       return 0;
     }
-    const int needed = ::WideCharToMultiByte(cp, 0, wideOut.data(),
-                                             static_cast<int>(wideChars), nullptr, 0,
-                                             nullptr, nullptr);
+    const int needed =
+        ::WideCharToMultiByte(cp, 0, wideOut.data(), static_cast<int>(wideChars),
+                              nullptr, 0, nullptr, nullptr);
     if (needed <= 0) {
       lpReturnedString[0] = '\0';
       return 0;
     }
     std::string narrow(static_cast<size_t>(needed), '\0');
-    const int written = ::WideCharToMultiByte(cp, 0, wideOut.data(),
-                                              static_cast<int>(wideChars), narrow.data(),
-                                              needed, nullptr, nullptr);
+    const int written =
+        ::WideCharToMultiByte(cp, 0, wideOut.data(), static_cast<int>(wideChars),
+                              narrow.data(), needed, nullptr, nullptr);
     const size_t avail = static_cast<size_t>(nSize - 1);
-    const size_t copy  = std::min(avail, static_cast<size_t>(written > 0 ? written : 0));
+    const size_t copy = std::min(avail, static_cast<size_t>(written > 0 ? written : 0));
     if (copy > 0) {
       std::memcpy(lpReturnedString, narrow.data(), copy);
     }
@@ -350,9 +349,9 @@ DWORD copyWideIniResultToAnsi(const std::wstring& wideOut, DWORD wideChars,
     }
     const size_t segLen = end - inPos;
     if (segLen > 0) {
-      const int needed = ::WideCharToMultiByte(cp, 0, wideOut.data() + inPos,
-                                               static_cast<int>(segLen), nullptr, 0,
-                                               nullptr, nullptr);
+      const int needed =
+          ::WideCharToMultiByte(cp, 0, wideOut.data() + inPos, static_cast<int>(segLen),
+                                nullptr, 0, nullptr, nullptr);
       if (needed > 0) {
         std::string seg(static_cast<size_t>(needed), '\0');
         ::WideCharToMultiByte(cp, 0, wideOut.data() + inPos, static_cast<int>(segLen),
@@ -379,8 +378,8 @@ DWORD copyWideIniResultToAnsi(const std::wstring& wideOut, DWORD wideChars,
 template <typename CharT, typename RawFn, typename WideFallbackFn>
 DWORD getPrivateProfileImpl(const CharT* lpFileName, RawFn&& rawFn,
                             WideFallbackFn&& wideFallbackFn,
-                            usvfs::HookCallContext& callContext,
-                            const CharT* lpAppName, const CharT* lpKeyName)
+                            usvfs::HookCallContext& callContext, const CharT* lpAppName,
+                            const CharT* lpKeyName)
 {
   std::wstring wideFile;
   if constexpr (std::is_same_v<CharT, char>) {
@@ -597,8 +596,8 @@ BOOL WINAPI usvfs::hook_CreateProcessInternalW(
             const core::CommandLineToken tok = core::extractCommandLineToken(cmdView);
             if (tok.wasQuoted) {
               if (!tok.unterminatedQuote) {
-                const std::wstring cmdToken(cmdView.substr(tok.tokenStart,
-                                                           tok.tokenLength));
+                const std::wstring cmdToken(
+                    cmdView.substr(tok.tokenStart, tok.tokenLength));
                 cmdReroute = RerouteW::create(context, callContext, cmdToken.c_str());
                 cend       = lpCommandLine + tok.endIndex;
               }
@@ -606,8 +605,8 @@ BOOL WINAPI usvfs::hook_CreateProcessInternalW(
               LPCWSTR tokenBase = lpCommandLine + tok.tokenStart;
               LPCWSTR scan      = lpCommandLine + tok.endIndex;
               while (true) {
-                const std::wstring cmdToken(
-                    tokenBase, static_cast<size_t>(scan - tokenBase));
+                const std::wstring cmdToken(tokenBase,
+                                            static_cast<size_t>(scan - tokenBase));
                 cmdReroute = RerouteW::create(context, callContext, cmdToken.c_str());
                 if (cmdReroute.wasRerouted() || pathIsFile(cmdReroute.fileName())) {
                   cend = const_cast<LPWSTR>(scan);
@@ -674,11 +673,11 @@ BOOL WINAPI usvfs::hook_CreateProcessInternalW(
             try {
               injectProcess(dllPath, callParameters, *lpProcessInformation);
             } catch (const std::exception& e) {
-              spdlog::get("hooks")->error(
-                  "failed to inject into {0}: {1}",
-                  lpApplicationName != nullptr ? applicationReroute.fileName()
-                                               : static_cast<LPCWSTR>(lpCommandLine),
-                  e.what());
+              spdlog::get("hooks")->error("failed to inject into {0}: {1}",
+                                          lpApplicationName != nullptr
+                                              ? applicationReroute.fileName()
+                                              : static_cast<LPCWSTR>(lpCommandLine),
+                                          e.what());
             }
           }
 
@@ -772,11 +771,11 @@ BOOL WINAPI usvfs::hook_MoveFileExW(LPCWSTR lpExistingFileName, LPCWSTR lpNewFil
         return orig_MoveFileExW(lpExistingFileName, lpNewFileName, dwFlags);
       },
       [&](HookCallContext& callContext) -> BOOL {
-        return VfsMutationService::moveFile(
-            lpExistingFileName, lpNewFileName, dwFlags, callContext, "hook_MoveFileExW",
-            [](LPCWSTR from, LPCWSTR to, DWORD flags) {
-              return orig_MoveFileExW(from, to, flags);
-            });
+        return VfsMutationService::moveFile(lpExistingFileName, lpNewFileName, dwFlags,
+                                            callContext, "hook_MoveFileExW",
+                                            [](LPCWSTR from, LPCWSTR to, DWORD flags) {
+                                              return orig_MoveFileExW(from, to, flags);
+                                            });
       });
 }
 
@@ -844,12 +843,17 @@ BOOL WINAPI usvfs::hook_CopyFileExW(LPCWSTR lpExistingFileName, LPCWSTR lpNewFil
         return VfsMutationService::copyFile<BOOL>(
             lpExistingFileName, lpNewFileName,
             (dwCopyFlags & COPY_FILE_FAIL_IF_EXISTS) == 0, callContext,
-            "hook_CopyFileExW", [](DWORD) { return FALSE; },
+            "hook_CopyFileExW",
+            [](DWORD) {
+              return FALSE;
+            },
             [&](LPCWSTR from, LPCWSTR to) {
               return orig_CopyFileExW(from, to, lpProgressRoutine, lpData, pbCancel,
                                       dwCopyFlags);
             },
-            [](BOOL r) { return r != FALSE; });
+            [](BOOL r) {
+              return r != FALSE;
+            });
       });
 }
 
@@ -890,8 +894,8 @@ DWORD WINAPI usvfs::hook_GetCurrentDirectoryA(DWORD nBufferLength, LPSTR lpBuffe
 
         const UINT cp = ::AreFileApisANSI() ? CP_ACP : CP_OEMCP;
         if (nBufferLength == 0 || lpBuffer == nullptr) {
-          const int required = ::WideCharToMultiByte(
-              cp, 0, wideBuf.c_str(), -1, nullptr, 0, nullptr, nullptr);
+          const int required = ::WideCharToMultiByte(cp, 0, wideBuf.c_str(), -1,
+                                                     nullptr, 0, nullptr, nullptr);
           return required > 0 ? static_cast<DWORD>(required) : 0;
         }
 
@@ -903,8 +907,8 @@ DWORD WINAPI usvfs::hook_GetCurrentDirectoryA(DWORD nBufferLength, LPSTR lpBuffe
           return static_cast<DWORD>(converted - 1);
         }
         if (::GetLastError() == ERROR_INSUFFICIENT_BUFFER) {
-          const int required = ::WideCharToMultiByte(
-              cp, 0, wideBuf.c_str(), -1, nullptr, 0, nullptr, nullptr);
+          const int required = ::WideCharToMultiByte(cp, 0, wideBuf.c_str(), -1,
+                                                     nullptr, 0, nullptr, nullptr);
           return required > 0 ? static_cast<DWORD>(required) : 0;
         }
         return 0;
@@ -927,9 +931,9 @@ DWORD WINAPI usvfs::hook_GetCurrentDirectoryW(DWORD nBufferLength, LPWSTR lpBuff
           res = orig_GetCurrentDirectoryW(nBufferLength, lpBuffer);
           POST_REALCALL
         } else {
-          ush::wcsncpy_sz(lpBuffer, actualCWD.data(),
-                          std::min(static_cast<size_t>(nBufferLength),
-                                   actualCWD.size() + 1));
+          ush::wcsncpy_sz(
+              lpBuffer, actualCWD.data(),
+              std::min(static_cast<size_t>(nBufferLength), actualCWD.size() + 1));
 
           if (actualCWD.size() < nBufferLength) {
             res = static_cast<DWORD>(actualCWD.size());
@@ -978,8 +982,7 @@ BOOL WINAPI usvfs::hook_SetCurrentDirectoryW(LPCWSTR lpPathName)
     return bypass();
   }
   return executeWin32Hook<MutExHookGroup::NO_GROUP, HookId::SetCurrentDirectoryW>(
-      __MYFUNC__, bypass,
-      [&](HookCallContext& callContext) -> BOOL {
+      __MYFUNC__, bypass, [&](HookCallContext& callContext) -> BOOL {
         const fs::path realPath =
             RerouteW::canonizePath(RerouteW::absolutePath(lpPathName));
         const std::wstring realPathStr = realPath.wstring();
@@ -1027,8 +1030,9 @@ BOOL WINAPI usvfs::hook_SetCurrentDirectoryW(LPCWSTR lpPathName)
           auto readCtx = READ_CONTEXT();
           auto& state  = readCtx->processState();
           if (!state.currentDirectory().set(realPathStr)) {
-            spdlog::get("usvfs")->warn("Updating actual current directory failed: {} ?!",
-                                       string_cast<std::string>(realPathStr));
+            spdlog::get("usvfs")->warn(
+                "Updating actual current directory failed: {} ?!",
+                string_cast<std::string>(realPathStr));
           }
           if (rerouted) {
             state.currentDirectory().setVirtualized(
@@ -1092,17 +1096,15 @@ DWORD WINAPI usvfs::hook_GetFullPathNameA(LPCSTR lpFileName, DWORD nBufferLength
     return bypass();
   }
   return executeWin32Hook<MutExHookGroup::FULL_PATHNAME, HookId::GetFullPathNameA>(
-      __MYFUNC__, bypass,
-      [&](HookCallContext& callContext) -> DWORD {
+      __MYFUNC__, bypass, [&](HookCallContext& callContext) -> DWORD {
         std::string resolvedWithCMD;
         if (lpFileName[0] != '\0') {
           std::wstring actualCWD;
           const std::wstring wideInput =
               ush::string_cast<std::wstring>(lpFileName, CodePage::LOCAL);
-          const bool isUncOrDevice =
-              wideInput.size() >= 2 &&
-              ((wideInput[0] == L'\\' || wideInput[0] == L'/') &&
-               (wideInput[1] == L'\\' || wideInput[1] == L'/'));
+          const bool isUncOrDevice = wideInput.size() >= 2 &&
+                                     ((wideInput[0] == L'\\' || wideInput[0] == L'/') &&
+                                      (wideInput[1] == L'\\' || wideInput[1] == L'/'));
           if (!isUncOrDevice &&
               READ_CONTEXT()->processState().currentDirectory().get(
                   actualCWD, wideInput.c_str()) &&
@@ -1140,16 +1142,14 @@ DWORD WINAPI usvfs::hook_GetFullPathNameW(LPCWSTR lpFileName, DWORD nBufferLengt
     return bypass();
   }
   return executeWin32Hook<MutExHookGroup::FULL_PATHNAME, HookId::GetFullPathNameW>(
-      __MYFUNC__, bypass,
-      [&](HookCallContext& callContext) -> DWORD {
+      __MYFUNC__, bypass, [&](HookCallContext& callContext) -> DWORD {
         std::wstring resolvedWithCMD;
         if (lpFileName[0] != L'\0') {
           std::wstring actualCWD;
           const std::wstring_view inView(lpFileName);
           const bool isUncOrDevice =
-              inView.size() >= 2 &&
-              ((inView[0] == L'\\' || inView[0] == L'/') &&
-               (inView[1] == L'\\' || inView[1] == L'/'));
+              inView.size() >= 2 && ((inView[0] == L'\\' || inView[0] == L'/') &&
+                                     (inView[1] == L'\\' || inView[1] == L'/'));
           if (!isUncOrDevice &&
               READ_CONTEXT()->processState().currentDirectory().get(actualCWD,
                                                                     lpFileName) &&
@@ -1217,7 +1217,8 @@ HANDLE WINAPI usvfs::hook_FindFirstFileExW(
       [&](HookCallContext& callContext) -> HANDLE {
         if (lpFileName) {
           const auto len = wcslen(lpFileName);
-          if (len > 0 && (lpFileName[len - 1] == L'\\' || lpFileName[len - 1] == L'/')) {
+          if (len > 0 &&
+              (lpFileName[len - 1] == L'\\' || lpFileName[len - 1] == L'/')) {
             spdlog::get("usvfs")->warn(
                 "hook_FindFirstFileExW(): path '{}' ends with slash, always fails",
                 fs::path(lpFileName).string());
@@ -1270,8 +1271,9 @@ HANDLE WINAPI usvfs::hook_FindFirstFileExW(
             fastPath ? lpFileName : ensureOriginalPath().c_str();
 
         PRE_REALCALL
-        HANDLE res = orig_FindFirstFileExW(initialQuery, fInfoLevelId, lpFindFileData,
-                                           fSearchOp, lpSearchFilter, dwAdditionalFlags);
+        HANDLE res =
+            orig_FindFirstFileExW(initialQuery, fInfoLevelId, lpFindFileData, fSearchOp,
+                                  lpSearchFilter, dwAdditionalFlags);
         POST_REALCALL
 
         if (res == INVALID_HANDLE_VALUE) {
@@ -1287,7 +1289,8 @@ HANDLE WINAPI usvfs::hook_FindFirstFileExW(
           RerouteW reroute =
               RerouteW::create(READ_CONTEXT(), callContext, parentPath.c_str());
           if (reroute.wasRerouted()) {
-            std::wstring combined = (fs::path(reroute.fileName()) / searchPath.wstring()).wstring();
+            std::wstring combined =
+                (fs::path(reroute.fileName()) / searchPath.wstring()).wstring();
             if (hadExtendedPrefix && combined.size() >= MAX_PATH &&
                 !combined.starts_with(LR"(\\?\)")) {
               if (combined.starts_with(LR"(\\)")) {
@@ -1339,11 +1342,15 @@ HRESULT WINAPI usvfs::hook_CopyFile2(PCWSTR pwszExistingFileName,
             !pExtendedParameters ||
                 (pExtendedParameters->dwCopyFlags & COPY_FILE_FAIL_IF_EXISTS) == 0,
             callContext, "hook_CopyFile2",
-            [](DWORD err) { return HRESULT_FROM_WIN32(err); },
+            [](DWORD err) {
+              return HRESULT_FROM_WIN32(err);
+            },
             [&](LPCWSTR from, LPCWSTR to) {
               return CopyFile2(from, to, pExtendedParameters);
             },
-            [](HRESULT r) { return SUCCEEDED(r); });
+            [](HRESULT r) {
+              return SUCCEEDED(r);
+            });
       },
       E_FAIL);
 }
@@ -1374,11 +1381,11 @@ DWORD WINAPI usvfs::hook_GetPrivateProfileStringA(LPCSTR lpAppName, LPCSTR lpKey
               const std::wstring defW = ansiToWideOpt(lpDefault);
               const DWORD wideCap     = std::max<DWORD>(nSize, 256u);
               std::wstring wideOut(wideCap, L'\0');
-              const DWORD wideLen = orig_GetPrivateProfileStringW(
-                  lpAppName ? appW.c_str() : nullptr,
-                  lpKeyName ? keyW.c_str() : nullptr,
-                  lpDefault ? defW.c_str() : nullptr, wideOut.data(), wideCap,
-                  wideRerouted);
+              const DWORD wideLen =
+                  orig_GetPrivateProfileStringW(lpAppName ? appW.c_str() : nullptr,
+                                                lpKeyName ? keyW.c_str() : nullptr,
+                                                lpDefault ? defW.c_str() : nullptr,
+                                                wideOut.data(), wideCap, wideRerouted);
               const bool doubleNull = (lpAppName == nullptr || lpKeyName == nullptr);
               return copyWideIniResultToAnsi(wideOut, wideLen, doubleNull,
                                              lpReturnedString, nSize);
@@ -1438,9 +1445,9 @@ DWORD WINAPI usvfs::hook_GetPrivateProfileSectionA(LPCSTR lpAppName,
               const std::wstring appW = ansiToWideOpt(lpAppName);
               const DWORD wideCap     = std::max<DWORD>(nSize, 256u);
               std::wstring wideOut(wideCap, L'\0');
-              const DWORD wideLen = orig_GetPrivateProfileSectionW(
-                  lpAppName ? appW.c_str() : nullptr, wideOut.data(), wideCap,
-                  wideRerouted);
+              const DWORD wideLen =
+                  orig_GetPrivateProfileSectionW(lpAppName ? appW.c_str() : nullptr,
+                                                 wideOut.data(), wideCap, wideRerouted);
               return copyWideIniResultToAnsi(wideOut, wideLen, true, lpReturnedString,
                                              nSize);
             },
@@ -1498,10 +1505,10 @@ BOOL WINAPI usvfs::hook_WritePrivateProfileStringA(LPCSTR lpAppName, LPCSTR lpKe
               const std::wstring appW = ansiToWideOpt(lpAppName);
               const std::wstring keyW = ansiToWideOpt(lpKeyName);
               const std::wstring strW = ansiToWideOpt(lpString);
-              return orig_WritePrivateProfileStringW(
-                  lpAppName ? appW.c_str() : nullptr,
-                  lpKeyName ? keyW.c_str() : nullptr,
-                  lpString ? strW.c_str() : nullptr, wideRerouted);
+              return orig_WritePrivateProfileStringW(lpAppName ? appW.c_str() : nullptr,
+                                                     lpKeyName ? keyW.c_str() : nullptr,
+                                                     lpString ? strW.c_str() : nullptr,
+                                                     wideRerouted);
             },
             callContext);
       });

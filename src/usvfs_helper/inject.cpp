@@ -175,16 +175,15 @@ void usvfs::injectProcess(const std::wstring& applicationPath,
         DWORD exitCode = 1;
         if (!::GetExitCodeProcess(result.processInfo.hProcess, &exitCode)) {
           USVFS_THROW_EXCEPTION(
-              unknown_error()
-              << ex_msg(std::string("failed to query proxy exit code"))
-              << ex_win_errcode(::GetLastError()));
+              unknown_error() << ex_msg(std::string("failed to query proxy exit code"))
+                              << ex_win_errcode(::GetLastError()));
         }
         if (exitCode != 0) {
-          USVFS_THROW_EXCEPTION(
-              unknown_error()
-              << ex_msg(std::string("proxy exited with non-zero code ") +
-                        std::to_string(exitCode))
-              << ex_win_errcode(exitCode));
+          USVFS_THROW_EXCEPTION(unknown_error()
+                                << ex_msg(
+                                       std::string("proxy exited with non-zero code ") +
+                                       std::to_string(exitCode))
+                                << ex_win_errcode(exitCode));
         }
         spdlog::get("usvfs")->debug("proxy run successful");
       } break;

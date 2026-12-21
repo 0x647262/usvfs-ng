@@ -39,149 +39,148 @@ namespace usvfs
 namespace
 {
 
-class BulkBufferLease
-{
-public:
-  explicit BulkBufferLease(size_t size) noexcept
+  class BulkBufferLease
   {
-    if (size == kPoolSlotBytes) {
-      Pool& pool = instance();
-      for (size_t i = 0; i < kSlots; ++i) {
-        bool expected = false;
-        if (pool.inUse[i].compare_exchange_strong(expected, true,
-                                                  std::memory_order_acquire)) {
-          uint8_t* ptr = pool.buffers[i].load(std::memory_order_relaxed);
-          if (ptr == nullptr) {
-            ptr = new (std::nothrow) uint8_t[size];
+  public:
+    explicit BulkBufferLease(size_t size) noexcept
+    {
+      if (size == kPoolSlotBytes) {
+        Pool& pool = instance();
+        for (size_t i = 0; i < kSlots; ++i) {
+          bool expected = false;
+          if (pool.inUse[i].compare_exchange_strong(expected, true,
+                                                    std::memory_order_acquire)) {
+            uint8_t* ptr = pool.buffers[i].load(std::memory_order_relaxed);
             if (ptr == nullptr) {
-              pool.inUse[i].store(false, std::memory_order_release);
-              break;
+              ptr = new (std::nothrow) uint8_t[size];
+              if (ptr == nullptr) {
+                pool.inUse[i].store(false, std::memory_order_release);
+                break;
+              }
+              pool.buffers[i].store(ptr, std::memory_order_relaxed);
             }
-            pool.buffers[i].store(ptr, std::memory_order_relaxed);
+            m_Data = ptr;
+            m_Size = size;
+            m_Slot = i;
+            return;
           }
-          m_Data = ptr;
-          m_Size = size;
-          m_Slot = i;
-          return;
         }
       }
+      // Non-throwing fallback when >kSlots threads bulk-scan simultaneously
+      // (or non-standard size); caller gracefully falls back on nullptr.
+      m_Fallback.reset(new (std::nothrow) uint8_t[size]);
+      m_Data = m_Fallback.get();
+      m_Size = m_Data != nullptr ? size : 0;
     }
-    // Non-throwing fallback when >kSlots threads bulk-scan simultaneously
-    // (or non-standard size); caller gracefully falls back on nullptr.
-    m_Fallback.reset(new (std::nothrow) uint8_t[size]);
-    m_Data = m_Fallback.get();
-    m_Size = m_Data != nullptr ? size : 0;
-  }
 
-  ~BulkBufferLease() noexcept
-  {
-    if (m_Slot < kSlots) {
-      instance().inUse[m_Slot].store(false, std::memory_order_release);
+    ~BulkBufferLease() noexcept
+    {
+      if (m_Slot < kSlots) {
+        instance().inUse[m_Slot].store(false, std::memory_order_release);
+      }
     }
-  }
 
-  BulkBufferLease(const BulkBufferLease&)            = delete;
-  BulkBufferLease& operator=(const BulkBufferLease&) = delete;
+    BulkBufferLease(const BulkBufferLease&)            = delete;
+    BulkBufferLease& operator=(const BulkBufferLease&) = delete;
 
-  uint8_t* data() const noexcept { return m_Data; }
-  size_t size() const noexcept { return m_Size; }
+    uint8_t* data() const noexcept { return m_Data; }
+    size_t size() const noexcept { return m_Size; }
 
-private:
-  static constexpr size_t kSlots         = 4;
-  static constexpr size_t kPoolSlotBytes = 65536;
-  struct Pool
-  {
-    std::atomic<bool> inUse[kSlots]{};
-    std::atomic<uint8_t*> buffers[kSlots]{};
+  private:
+    static constexpr size_t kSlots         = 4;
+    static constexpr size_t kPoolSlotBytes = 65536;
+    struct Pool
+    {
+      std::atomic<bool> inUse[kSlots]{};
+      std::atomic<uint8_t*> buffers[kSlots]{};
+    };
+
+    static Pool& instance() noexcept
+    {
+      // Intentionally leaked so DLL_PROCESS_DETACH / DLL_THREAD_DETACH remain
+      // loader-lock-safe and re-entrancy-safe.
+      static Pool* const p = new Pool();
+      return *p;
+    }
+
+    uint8_t* m_Data{nullptr};
+    size_t m_Size{0};
+    size_t m_Slot{kSlots};
+    std::unique_ptr<uint8_t[]> m_Fallback;
   };
 
-  static Pool& instance() noexcept
+  bool hasNextEntryOffset(FILE_INFORMATION_CLASS infoClass) noexcept
   {
-    // Intentionally leaked so DLL_PROCESS_DETACH / DLL_THREAD_DETACH remain
-    // loader-lock-safe and re-entrancy-safe.
-    static Pool* const p = new Pool();
-    return *p;
-  }
-
-  uint8_t* m_Data{nullptr};
-  size_t m_Size{0};
-  size_t m_Slot{kSlots};
-  std::unique_ptr<uint8_t[]> m_Fallback;
-};
-
-bool hasNextEntryOffset(FILE_INFORMATION_CLASS infoClass) noexcept
-{
-  switch (infoClass) {
-  case FileNameInformation:
-  case FileNormalizedNameInformation:
-  case FileRenameInformation:
-  case FileAllInformation:
-    return false;
-  default:
-    return FileInformationHasFileName(infoClass);
-  }
-}
-
-NTSTATUS defaultQueryDirectory(HANDLE dirHandle, PVOID buffer, ULONG bufferSize,
-                               FILE_INFORMATION_CLASS infoClass,
-                               BOOLEAN returnSingleEntry, PUNICODE_STRING fileName,
-                               BOOLEAN restartScan, ULONG_PTR& bytesReturned)
-{
-  IO_STATUS_BLOCK iosb = {};
-  const NTSTATUS status =
-      ::NtQueryDirectoryFile(dirHandle, nullptr, nullptr, nullptr, &iosb, buffer,
-                             bufferSize, infoClass, returnSingleEntry, fileName,
-                             restartScan);
-  bytesReturned = iosb.Information;
-  return status;
-}
-
-HANDLE defaultOpenDirectory(const std::wstring& dirPath)
-{
-  return ::CreateFileW(dirPath.c_str(), GENERIC_READ,
-                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                       OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-}
-
-void defaultCloseDirectory(HANDLE dirHandle)
-{
-  if (dirHandle != nullptr && dirHandle != INVALID_HANDLE_VALUE) {
-    ::CloseHandle(dirHandle);
-  }
-}
-
-void trimTrailingDotSegmentInPlace(std::wstring& out)
-{
-  while (!out.empty()) {
-    if (out.size() >= 2 && out.back() == L'.' &&
-        (out[out.size() - 2] == L'\\' || out[out.size() - 2] == L'/')) {
-      out.resize(out.size() - 2);
-      continue;
+    switch (infoClass) {
+    case FileNameInformation:
+    case FileNormalizedNameInformation:
+    case FileRenameInformation:
+    case FileAllInformation:
+      return false;
+    default:
+      return FileInformationHasFileName(infoClass);
     }
-    // Strip trailing slashes except drive roots (e.g. "C:\") or lone root slash.
-    if ((out.back() == L'\\' || out.back() == L'/') &&
-        !(out.size() == 3 && out[1] == L':') && out.size() > 1) {
-      out.pop_back();
-      continue;
+  }
+
+  NTSTATUS defaultQueryDirectory(HANDLE dirHandle, PVOID buffer, ULONG bufferSize,
+                                 FILE_INFORMATION_CLASS infoClass,
+                                 BOOLEAN returnSingleEntry, PUNICODE_STRING fileName,
+                                 BOOLEAN restartScan, ULONG_PTR& bytesReturned)
+  {
+    IO_STATUS_BLOCK iosb  = {};
+    const NTSTATUS status = ::NtQueryDirectoryFile(
+        dirHandle, nullptr, nullptr, nullptr, &iosb, buffer, bufferSize, infoClass,
+        returnSingleEntry, fileName, restartScan);
+    bytesReturned = iosb.Information;
+    return status;
+  }
+
+  HANDLE defaultOpenDirectory(const std::wstring& dirPath)
+  {
+    return ::CreateFileW(dirPath.c_str(), GENERIC_READ,
+                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+  }
+
+  void defaultCloseDirectory(HANDLE dirHandle)
+  {
+    if (dirHandle != nullptr && dirHandle != INVALID_HANDLE_VALUE) {
+      ::CloseHandle(dirHandle);
     }
-    break;
   }
-}
 
-void normalizeKeyInto(std::wstring_view name, std::wstring& out)
-{
-  out.clear();
-  out.reserve(name.size());
-  for (wchar_t ch : name) {
-    out.push_back(usvfs::shared::upcaseUnicodeChar(ch));
+  void trimTrailingDotSegmentInPlace(std::wstring& out)
+  {
+    while (!out.empty()) {
+      if (out.size() >= 2 && out.back() == L'.' &&
+          (out[out.size() - 2] == L'\\' || out[out.size() - 2] == L'/')) {
+        out.resize(out.size() - 2);
+        continue;
+      }
+      // Strip trailing slashes except drive roots (e.g. "C:\") or lone root slash.
+      if ((out.back() == L'\\' || out.back() == L'/') &&
+          !(out.size() == 3 && out[1] == L':') && out.size() > 1) {
+        out.pop_back();
+        continue;
+      }
+      break;
+    }
   }
-}
 
-struct WantedSlot
-{
-  size_t first{0};
-  std::vector<size_t> extras;
-};
+  void normalizeKeyInto(std::wstring_view name, std::wstring& out)
+  {
+    out.clear();
+    out.reserve(name.size());
+    for (wchar_t ch : name) {
+      out.push_back(usvfs::shared::upcaseUnicodeChar(ch));
+    }
+  }
+
+  struct WantedSlot
+  {
+    size_t first{0};
+    std::vector<size_t> extras;
+  };
 
 }  // namespace
 
@@ -195,7 +194,8 @@ FileInformationBufferWriter::FileInformationBufferWriter(
       m_InfoClass(infoClass), m_HeaderSize(GetFileInformationFixedHeaderSize(infoClass))
 {}
 
-NTSTATUS FileInformationBufferWriter::appendEntry(LPCVOID sourceEntry, ULONG sourceBytes,
+NTSTATUS FileInformationBufferWriter::appendEntry(LPCVOID sourceEntry,
+                                                  ULONG sourceBytes,
                                                   std::wstring_view overrideName)
 {
   if (m_Buffer == nullptr || sourceEntry == nullptr || m_HeaderSize == 0 ||
@@ -497,8 +497,7 @@ void VirtualDirectoryEnumerator::setPreSplitEntries(
 }
 
 void VirtualDirectoryEnumerator::setSkipFilters(
-    std::vector<std::wstring> skipSuffixes,
-    std::vector<std::wstring> skipDirectories)
+    std::vector<std::wstring> skipSuffixes, std::vector<std::wstring> skipDirectories)
 {
   m_SkipSuffixes.clear();
   m_SkipSuffixes.reserve(skipSuffixes.size());
@@ -621,24 +620,24 @@ ULONG VirtualDirectoryEnumerator::filterAndCompactRealBuffer(
       break;
     }
 
-    const ULONG entrySpan =
-        (nextOffset == 0 || nextOffset > bytesReturned - readPos)
-            ? (bytesReturned - readPos)
-            : nextOffset;
+    const ULONG entrySpan = (nextOffset == 0 || nextOffset > bytesReturned - readPos)
+                                ? (bytesReturned - readPos)
+                                : nextOffset;
     const size_t entryRawSize = headerSize + nameBytes;
 
     bool keep = true;
     if (nameBytes > 0) {
-      const std::wstring_view rawName(
-          reinterpret_cast<const WCHAR*>(cur + headerSize), nameBytes / sizeof(WCHAR));
+      const std::wstring_view rawName(reinterpret_cast<const WCHAR*>(cur + headerSize),
+                                      nameBytes / sizeof(WCHAR));
       normalizeKeyInto(rawName, normScratch);
       const std::wstring_view key(normScratch);
-      if (!m_ShadowedFiles.empty() && m_ShadowedFiles.find(key) != m_ShadowedFiles.end()) {
+      if (!m_ShadowedFiles.empty() &&
+          m_ShadowedFiles.find(key) != m_ShadowedFiles.end()) {
         keep = false;
       } else if (hasSkipFilters()) {
-        ULONG entryAttrs     = 0;
-        const bool hasAttrs  = GetFileInformationAttributes(infoClass, cur, entryAttrs);
-        const bool isDir     = hasAttrs && ((entryAttrs & FILE_ATTRIBUTE_DIRECTORY) != 0);
+        ULONG entryAttrs    = 0;
+        const bool hasAttrs = GetFileInformationAttributes(infoClass, cur, entryAttrs);
+        const bool isDir = hasAttrs && ((entryAttrs & FILE_ATTRIBUTE_DIRECTORY) != 0);
         const bool checkFile = !hasAttrs || !isDir;
         const bool checkDir  = !hasAttrs || isDir;
 
@@ -769,8 +768,10 @@ NTSTATUS VirtualDirectoryEnumerator::fillBuffer(FileInformationBufferWriter& wri
     releaseDrainedSlab();
   }
 
-  // 2. Process remaining entries, using bulk 64 KiB scans for runs >= kBulkScanThreshold
-  //    (2+) sharing the same parent directory (1 open + 1 bulk scan vs N opens on NTFS).
+  // 2. Process remaining entries, using bulk 64 KiB scans for runs >=
+  // kBulkScanThreshold
+  //    (2+) sharing the same parent directory (1 open + 1 bulk scan vs N opens on
+  //    NTFS).
   const size_t headerSize     = GetFileInformationFixedHeaderSize(writer.infoClass());
   const bool bulkClassAllowed = hasNextEntryOffset(writer.infoClass());
   std::wstring normScratch;
@@ -782,16 +783,15 @@ NTSTATUS VirtualDirectoryEnumerator::fillBuffer(FileInformationBufferWriter& wri
 
     const uint32_t runGroupId = m_Entries[m_NextIndex].parentGroupId;
     size_t runEnd             = m_NextIndex + 1;
-    while (runEnd < m_Entries.size() &&
-           m_Entries[runEnd].parentGroupId == runGroupId) {
+    while (runEnd < m_Entries.size() && m_Entries[runEnd].parentGroupId == runGroupId) {
       ++runEnd;
     }
 
-    const size_t runLen        = runEnd - m_NextIndex;
+    const size_t runLen = runEnd - m_NextIndex;
     const size_t bulkThreshold =
         m_SelectivePattern ? kSelectiveBulkScanThreshold : kBulkScanThreshold;
-    bool allBulkEligible = (runLen >= bulkThreshold && headerSize > 0 &&
-                            bulkClassAllowed);
+    bool allBulkEligible =
+        (runLen >= bulkThreshold && headerSize > 0 && bulkClassAllowed);
     if (allBulkEligible) {
       for (size_t i = m_NextIndex; i < runEnd; ++i) {
         if (m_Entries[i].realLeafNormKey.empty() || m_Entries[i].realLeaf == L".") {
@@ -832,125 +832,127 @@ NTSTATUS VirtualDirectoryEnumerator::fillBuffer(FileInformationBufferWriter& wri
 
       BulkBufferLease bulkBuffer(kBulkBufferSize);
       if (bulkBuffer.data() == nullptr) {
-        // Memory pressure fallback: unwind m_NextIndex and process via single-entry path.
+        // Memory pressure fallback: unwind m_NextIndex and process via single-entry
+        // path.
         m_NextIndex = runEnd - runLen;
         closeCachedDirHandle();
       } else {
-      bool firstQuery       = true;
-      bool buffering        = false;
-      NTSTATUS pendingError = STATUS_SUCCESS;
+        bool firstQuery       = true;
+        bool buffering        = false;
+        NTSTATUS pendingError = STATUS_SUCCESS;
 
-      while (!wanted.empty()) {
-        ULONG_PTR bytesReturned = 0;
-        const NTSTATUS qStatus  = m_QueryFn(
-            dirHandle, bulkBuffer.data(), static_cast<ULONG>(bulkBuffer.size()),
-            writer.infoClass(), FALSE, nullptr, firstQuery ? TRUE : FALSE,
-            bytesReturned);
-        firstQuery = false;
+        while (!wanted.empty()) {
+          ULONG_PTR bytesReturned = 0;
+          const NTSTATUS qStatus =
+              m_QueryFn(dirHandle, bulkBuffer.data(),
+                        static_cast<ULONG>(bulkBuffer.size()), writer.infoClass(),
+                        FALSE, nullptr, firstQuery ? TRUE : FALSE, bytesReturned);
+          firstQuery = false;
 
-        if (qStatus != STATUS_SUCCESS || bytesReturned == 0) {
-          break;
-        }
-
-        const uint8_t* base = bulkBuffer.data();
-        const ULONG total   = static_cast<ULONG>(bytesReturned);
-        ULONG readPos       = 0;
-
-        while (readPos < total && !wanted.empty()) {
-          if (static_cast<size_t>(total - readPos) < headerSize) {
+          if (qStatus != STATUS_SUCCESS || bytesReturned == 0) {
             break;
           }
 
-          const uint8_t* cur = base + readPos;
-          ULONG nextOffset   = 0;
-          std::memcpy(&nextOffset, cur, sizeof(ULONG));
-          ULONG nameBytes = 0;
-          if (!GetFileInformationNameLengthBytes(writer.infoClass(), cur, nameBytes)) {
-            break;
-          }
+          const uint8_t* base = bulkBuffer.data();
+          const ULONG total   = static_cast<ULONG>(bytesReturned);
+          ULONG readPos       = 0;
 
-          if (static_cast<size_t>(nameBytes) >
-              static_cast<size_t>(total - readPos) - headerSize) {
-            break;
-          }
+          while (readPos < total && !wanted.empty()) {
+            if (static_cast<size_t>(total - readPos) < headerSize) {
+              break;
+            }
 
-          const ULONG entryRawSize = static_cast<ULONG>(headerSize + nameBytes);
-          const ULONG entrySpan =
-              (nextOffset == 0 || nextOffset > total - readPos) ? (total - readPos)
-                                                                : nextOffset;
+            const uint8_t* cur = base + readPos;
+            ULONG nextOffset   = 0;
+            std::memcpy(&nextOffset, cur, sizeof(ULONG));
+            ULONG nameBytes = 0;
+            if (!GetFileInformationNameLengthBytes(writer.infoClass(), cur,
+                                                   nameBytes)) {
+              break;
+            }
 
-          const std::wstring_view rawName(
-              reinterpret_cast<const WCHAR*>(cur + headerSize),
-              nameBytes / sizeof(WCHAR));
-          normalizeKeyInto(rawName, normScratch);
+            if (static_cast<size_t>(nameBytes) >
+                static_cast<size_t>(total - readPos) - headerSize) {
+              break;
+            }
 
-          auto matchIt = wanted.find(std::wstring_view(normScratch));
-          if (matchIt != wanted.end()) {
-            auto emitOne = [&](size_t idx) {
-              const PreparedEntry& entry     = m_Entries[idx];
-              const std::wstring_view effKey = effectiveKey(entry);
-              if (!effKey.empty() &&
-                  m_EmittedVirtualFiles.find(effKey) != m_EmittedVirtualFiles.end()) {
-                return;
-              }
+            const ULONG entryRawSize = static_cast<ULONG>(headerSize + nameBytes);
+            const ULONG entrySpan    = (nextOffset == 0 || nextOffset > total - readPos)
+                                           ? (total - readPos)
+                                           : nextOffset;
 
-              if (!buffering &&
-                  !(returnSingleEntry && writer.entryCount() > startCount)) {
-                const NTSTATUS appendStatus =
-                    writer.appendEntry(cur, entryRawSize, entry.virtualName);
-                if (appendStatus == STATUS_SUCCESS) {
-                  recordEmitted(effKey);
+            const std::wstring_view rawName(
+                reinterpret_cast<const WCHAR*>(cur + headerSize),
+                nameBytes / sizeof(WCHAR));
+            normalizeKeyInto(rawName, normScratch);
+
+            auto matchIt = wanted.find(std::wstring_view(normScratch));
+            if (matchIt != wanted.end()) {
+              auto emitOne = [&](size_t idx) {
+                const PreparedEntry& entry     = m_Entries[idx];
+                const std::wstring_view effKey = effectiveKey(entry);
+                if (!effKey.empty() &&
+                    m_EmittedVirtualFiles.find(effKey) != m_EmittedVirtualFiles.end()) {
                   return;
                 }
-                if (writer.entryCount() == startCount) {
-                  pendingError = appendStatus;
-                }
-                buffering = true;
-              }
 
-              const size_t alignedOffset =
-                  FileInformationBufferWriter::alignUp8(m_PendingBytes.size());
-              if (alignedOffset <=
-                      static_cast<size_t>(std::numeric_limits<uint32_t>::max()) -
-                          entryRawSize) {
-                if (alignedOffset > m_PendingBytes.size()) {
-                  m_PendingBytes.resize(alignedOffset, 0);
+                if (!buffering &&
+                    !(returnSingleEntry && writer.entryCount() > startCount)) {
+                  const NTSTATUS appendStatus =
+                      writer.appendEntry(cur, entryRawSize, entry.virtualName);
+                  if (appendStatus == STATUS_SUCCESS) {
+                    recordEmitted(effKey);
+                    return;
+                  }
+                  if (writer.entryCount() == startCount) {
+                    pendingError = appendStatus;
+                  }
+                  buffering = true;
                 }
-                const uint32_t sliceOffset = static_cast<uint32_t>(alignedOffset);
-                m_PendingBytes.insert(m_PendingBytes.end(), cur, cur + entryRawSize);
-                m_PendingSlices.push_back(
-                    {sliceOffset, entryRawSize, static_cast<uint32_t>(idx),
-                     writer.infoClass()});
-              }
-            };
 
-            emitOne(matchIt->second.first);
-            for (size_t extraIdx : matchIt->second.extras) {
-              emitOne(extraIdx);
+                const size_t alignedOffset =
+                    FileInformationBufferWriter::alignUp8(m_PendingBytes.size());
+                if (alignedOffset <=
+                    static_cast<size_t>(std::numeric_limits<uint32_t>::max()) -
+                        entryRawSize) {
+                  if (alignedOffset > m_PendingBytes.size()) {
+                    m_PendingBytes.resize(alignedOffset, 0);
+                  }
+                  const uint32_t sliceOffset = static_cast<uint32_t>(alignedOffset);
+                  m_PendingBytes.insert(m_PendingBytes.end(), cur, cur + entryRawSize);
+                  m_PendingSlices.push_back({sliceOffset, entryRawSize,
+                                             static_cast<uint32_t>(idx),
+                                             writer.infoClass()});
+                }
+              };
+
+              emitOne(matchIt->second.first);
+              for (size_t extraIdx : matchIt->second.extras) {
+                emitOne(extraIdx);
+              }
+              wanted.erase(matchIt);
             }
-            wanted.erase(matchIt);
+
+            if (nextOffset == 0) {
+              break;
+            }
+            readPos += entrySpan;
           }
+        }
 
-          if (nextOffset == 0) {
-            break;
+        // Close directory handle immediately once the bulk run completes so no
+        // mod directory stays pinned open between runs.
+        closeCachedDirHandle();
+
+        if (buffering) {
+          if (writer.entryCount() > startCount) {
+            writer.finalize();
+            return STATUS_SUCCESS;
           }
-          readPos += entrySpan;
+          return pendingError != STATUS_SUCCESS ? pendingError : STATUS_BUFFER_OVERFLOW;
         }
-      }
 
-      // Close directory handle immediately once the bulk run completes so no
-      // mod directory stays pinned open between runs.
-      closeCachedDirHandle();
-
-      if (buffering) {
-        if (writer.entryCount() > startCount) {
-          writer.finalize();
-          return STATUS_SUCCESS;
-        }
-        return pendingError != STATUS_SUCCESS ? pendingError : STATUS_BUFFER_OVERFLOW;
-      }
-
-      continue;
+        continue;
       }
     }
 
@@ -992,20 +994,18 @@ NTSTATUS VirtualDirectoryEnumerator::fillBuffer(FileInformationBufferWriter& wri
     }
 
     ULONG_PTR bytesReturned = 0;
-    NTSTATUS qStatus        = m_QueryFn(
-        dirHandle, m_ScratchBuffer.data(),
-        static_cast<ULONG>(m_ScratchBuffer.size()), writer.infoClass(), TRUE, patPtr,
-        TRUE, bytesReturned);
+    NTSTATUS qStatus = m_QueryFn(dirHandle, m_ScratchBuffer.data(),
+                                 static_cast<ULONG>(m_ScratchBuffer.size()),
+                                 writer.infoClass(), TRUE, patPtr, TRUE, bytesReturned);
 
     // Grow scratch buffer if a single record (very long filename) didn't fit.
-    if ((qStatus == STATUS_BUFFER_OVERFLOW ||
-         qStatus == STATUS_INFO_LENGTH_MISMATCH) &&
+    if ((qStatus == STATUS_BUFFER_OVERFLOW || qStatus == STATUS_INFO_LENGTH_MISMATCH) &&
         m_ScratchBuffer.size() < 65536) {
       m_ScratchBuffer.resize(65536);
       bytesReturned = 0;
       qStatus       = m_QueryFn(dirHandle, m_ScratchBuffer.data(),
-                          static_cast<ULONG>(m_ScratchBuffer.size()),
-                          writer.infoClass(), TRUE, patPtr, TRUE, bytesReturned);
+                                static_cast<ULONG>(m_ScratchBuffer.size()),
+                                writer.infoClass(), TRUE, patPtr, TRUE, bytesReturned);
     }
 
     if (m_CloseFn) {

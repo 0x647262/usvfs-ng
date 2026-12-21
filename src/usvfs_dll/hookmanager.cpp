@@ -39,16 +39,16 @@ namespace usvfs
 namespace
 {
 
-bool isWin8OrGreater()
-{
-  return IsWindows8OrGreater();
-}
+  bool isWin8OrGreater()
+  {
+    return IsWindows8OrGreater();
+  }
 
-template <typename FnPtr>
-LPVOID* origSlot(FnPtr& fn) noexcept
-{
-  return reinterpret_cast<LPVOID*>(&fn);
-}
+  template <typename FnPtr>
+  LPVOID* origSlot(FnPtr& fn) noexcept
+  {
+    return reinterpret_cast<LPVOID*>(&fn);
+  }
 
 #define HOOK_SPEC_K32(name)                                                            \
   HookSpec                                                                             \
@@ -71,77 +71,78 @@ LPVOID* origSlot(FnPtr& fn) noexcept
         origSlot(orig_##name), nullptr, nullptr                                        \
   }
 
-// Declarative hook installation table (order preserved: LoadLibrary and
-// GetModuleFileName are installed last because usvfs uses them during init).
-//
-// Consolidated into the ntdll narrow waist:
-//   - GetFileAttributes[Ex][A/W] -> NtQueryAttributesFile / NtQueryFullAttributesFile
-//                                   / NtQueryInformationByName (with
-//                                   STATUS_OBJECT_PATH_NOT_FOUND -> NAME_NOT_FOUND)
-//   - SetFileAttributesW         -> NtOpenFile + NtSetInformationFile
-//   - DeleteFileW / RemoveDirW   -> NtDeleteFile + NtSetInformationFile(Disposition)
-//                                   + NtClose pending-delete
-// (Retired Win32 hook wrappers removed; all callers route through ntdll.)
-//
-// Kept at Win32 layer:
-//   - CreateDirectoryW: uses RerouteW::createOrNew + insertMapping(..., true) with
-//     fake-dir cleanup on virtual directory merges.
-//   - MoveFile*, CopyFile*, *PrivateProfile*, Get/SetCurrentDirectory*,
-//     GetFullPathName*, FindFirstFileExW, LoadLibraryEx*, GetModuleFileName*,
-//     CreateProcessInternalW, ExitProcess.
-const HookSpec kHookTable[] = {
-    HOOK_SPEC_K32(CreateDirectoryW),
-    HOOK_SPEC_K32(GetCurrentDirectoryA),
-    HOOK_SPEC_K32(GetCurrentDirectoryW),
-    HOOK_SPEC_K32(SetCurrentDirectoryA),
-    HOOK_SPEC_K32(SetCurrentDirectoryW),
+  // Declarative hook installation table (order preserved: LoadLibrary and
+  // GetModuleFileName are installed last because usvfs uses them during init).
+  //
+  // Consolidated into the ntdll narrow waist:
+  //   - GetFileAttributes[Ex][A/W] -> NtQueryAttributesFile / NtQueryFullAttributesFile
+  //                                   / NtQueryInformationByName (with
+  //                                   STATUS_OBJECT_PATH_NOT_FOUND -> NAME_NOT_FOUND)
+  //   - SetFileAttributesW         -> NtOpenFile + NtSetInformationFile
+  //   - DeleteFileW / RemoveDirW   -> NtDeleteFile + NtSetInformationFile(Disposition)
+  //                                   + NtClose pending-delete
+  // (Retired Win32 hook wrappers removed; all callers route through ntdll.)
+  //
+  // Kept at Win32 layer:
+  //   - CreateDirectoryW: uses RerouteW::createOrNew + insertMapping(..., true) with
+  //     fake-dir cleanup on virtual directory merges.
+  //   - MoveFile*, CopyFile*, *PrivateProfile*, Get/SetCurrentDirectory*,
+  //     GetFullPathName*, FindFirstFileExW, LoadLibraryEx*, GetModuleFileName*,
+  //     CreateProcessInternalW, ExitProcess.
+  const HookSpec kHookTable[] = {
+      HOOK_SPEC_K32(CreateDirectoryW),
+      HOOK_SPEC_K32(GetCurrentDirectoryA),
+      HOOK_SPEC_K32(GetCurrentDirectoryW),
+      HOOK_SPEC_K32(SetCurrentDirectoryA),
+      HOOK_SPEC_K32(SetCurrentDirectoryW),
 
-    HOOK_SPEC_K32(ExitProcess),
-    HOOK_SPEC_K32_OPT(CreateProcessInternalW, CreateProcessInternalW, nullptr),
+      HOOK_SPEC_K32(ExitProcess),
+      HOOK_SPEC_K32_OPT(CreateProcessInternalW, CreateProcessInternalW, nullptr),
 
-    HOOK_SPEC_K32(MoveFileA),
-    HOOK_SPEC_K32(MoveFileW),
-    HOOK_SPEC_K32(MoveFileExA),
-    HOOK_SPEC_K32(MoveFileExW),
-    HOOK_SPEC_K32(MoveFileWithProgressA),
-    HOOK_SPEC_K32(MoveFileWithProgressW),
+      HOOK_SPEC_K32(MoveFileA),
+      HOOK_SPEC_K32(MoveFileW),
+      HOOK_SPEC_K32(MoveFileExA),
+      HOOK_SPEC_K32(MoveFileExW),
+      HOOK_SPEC_K32(MoveFileWithProgressA),
+      HOOK_SPEC_K32(MoveFileWithProgressW),
 
-    HOOK_SPEC_K32(CopyFileExW),
-    HOOK_SPEC_K32_OPT(CopyFile2, CopyFile2, &isWin8OrGreater),
+      HOOK_SPEC_K32(CopyFileExW),
+      HOOK_SPEC_K32_OPT(CopyFile2, CopyFile2, &isWin8OrGreater),
 
-    HOOK_SPEC_K32(GetPrivateProfileStringA),
-    HOOK_SPEC_K32(GetPrivateProfileStringW),
-    HOOK_SPEC_K32(GetPrivateProfileSectionA),
-    HOOK_SPEC_K32(GetPrivateProfileSectionW),
-    HOOK_SPEC_K32(WritePrivateProfileStringA),
-    HOOK_SPEC_K32(WritePrivateProfileStringW),
+      HOOK_SPEC_K32(GetPrivateProfileStringA),
+      HOOK_SPEC_K32(GetPrivateProfileStringW),
+      HOOK_SPEC_K32(GetPrivateProfileSectionA),
+      HOOK_SPEC_K32(GetPrivateProfileSectionW),
+      HOOK_SPEC_K32(WritePrivateProfileStringA),
+      HOOK_SPEC_K32(WritePrivateProfileStringW),
 
-    HOOK_SPEC_K32(GetFullPathNameA),
-    HOOK_SPEC_K32(GetFullPathNameW),
+      HOOK_SPEC_K32(GetFullPathNameA),
+      HOOK_SPEC_K32(GetFullPathNameW),
 
-    HOOK_SPEC_K32(FindFirstFileExW),
+      HOOK_SPEC_K32(FindFirstFileExW),
 
-    HOOK_SPEC_NT(NtQueryFullAttributesFile),
-    HOOK_SPEC_NT(NtQueryAttributesFile),
-    HOOK_SPEC_NT(NtQueryDirectoryFile),
-    HOOK_SPEC_NT(NtQueryDirectoryFileEx),
-    HOOK_SPEC_NT(NtQueryObject),
-    HOOK_SPEC_NT(NtQueryInformationFile),
-    HOOK_SPEC_NT(NtQueryInformationByName),
-    HOOK_SPEC_NT(NtSetInformationFile),
-    HOOK_SPEC_NT(NtDeleteFile),
-    HOOK_SPEC_NT(NtOpenFile),
-    HOOK_SPEC_NT(NtCreateFile),
-    HOOK_SPEC_NT(NtClose),
-    HOOK_SPEC_NT(NtTerminateProcess),
+      HOOK_SPEC_NT(NtQueryFullAttributesFile),
+      HOOK_SPEC_NT(NtQueryAttributesFile),
+      HOOK_SPEC_NT(NtQueryDirectoryFile),
+      HOOK_SPEC_NT(NtQueryDirectoryFileEx),
+      HOOK_SPEC_NT(NtQueryObject),
+      HOOK_SPEC_NT(NtQueryInformationFile),
+      HOOK_SPEC_NT(NtQueryInformationByName),
+      HOOK_SPEC_NT(NtSetInformationFile),
+      HOOK_SPEC_NT(NtDeleteFile),
+      HOOK_SPEC_NT(NtOpenFile),
+      HOOK_SPEC_NT(NtCreateFile),
+      HOOK_SPEC_NT(NtClose),
+      HOOK_SPEC_NT(NtTerminateProcess),
 
-    HOOK_SPEC_K32(LoadLibraryExA),
-    HOOK_SPEC_K32(LoadLibraryExW),
+      HOOK_SPEC_K32(LoadLibraryExA),
+      HOOK_SPEC_K32(LoadLibraryExW),
 
-    // Installed late because usvfs calls GetModuleFileName itself during logging/init.
-    HOOK_SPEC_K32(GetModuleFileNameA),
-    HOOK_SPEC_K32(GetModuleFileNameW),
-};
+      // Installed late because usvfs calls GetModuleFileName itself during
+      // logging/init.
+      HOOK_SPEC_K32(GetModuleFileNameA),
+      HOOK_SPEC_K32(GetModuleFileNameW),
+  };
 
 #undef HOOK_SPEC_K32
 #undef HOOK_SPEC_K32_OPT

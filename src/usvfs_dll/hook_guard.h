@@ -15,8 +15,9 @@ namespace usvfs
 {
 
 // Unique per-hook bit index in t_ActiveHooks (uint64_t).
-// Tracks re-entrancy even for NO_GROUP hooks (CreateDirectoryW, Get/SetCurrentDirectoryW,
-// NtTerminateProcess) once hooks call orig_* directly instead of TrampolinePool::barrier.
+// Tracks re-entrancy even for NO_GROUP hooks (CreateDirectoryW,
+// Get/SetCurrentDirectoryW, NtTerminateProcess) once hooks call orig_* directly instead
+// of TrampolinePool::barrier.
 enum class HookId : uint8_t
 {
   CreateDirectoryW = 0,
@@ -80,63 +81,63 @@ static_assert(static_cast<size_t>(HookId::Count) <= 64,
 namespace detail
 {
 
-template <MutExHookGroup Group>
-constexpr uint32_t kHookGroupBit =
-    (Group == MutExHookGroup::NO_GROUP) ? 0u : (1u << static_cast<uint32_t>(Group));
+  template <MutExHookGroup Group>
+  constexpr uint32_t kHookGroupBit =
+      (Group == MutExHookGroup::NO_GROUP) ? 0u : (1u << static_cast<uint32_t>(Group));
 
-template <HookId Id>
-constexpr uint64_t kHookIdBit = 1ull << static_cast<uint64_t>(Id);
+  template <HookId Id>
+  constexpr uint64_t kHookIdBit = 1ull << static_cast<uint64_t>(Id);
 
-template <MutExHookGroup Group, HookId Id>
-inline bool isHookBypassed() noexcept
-{
-  if (g_HooksDisabled.load(std::memory_order_relaxed)) {
-    return true;
-  }
-  if ((t_ActiveHooks & kHookIdBit<Id>) != 0) {
-    return true;
-  }
-  if constexpr (Group != MutExHookGroup::NO_GROUP) {
-    constexpr uint32_t blockMask =
-        kHookGroupBit<MutExHookGroup::ALL_GROUPS> | kHookGroupBit<Group>;
-    if ((t_ActiveGroups & blockMask) != 0) {
+  template <MutExHookGroup Group, HookId Id>
+  inline bool isHookBypassed() noexcept
+  {
+    if (g_HooksDisabled.load(std::memory_order_relaxed)) {
       return true;
     }
-  }
-  return false;
-}
-
-template <MutExHookGroup Group, HookId Id>
-struct HookBitGuard
-{
-  HookBitGuard() noexcept
-  {
-    t_ActiveHooks |= kHookIdBit<Id>;
-    if constexpr (Group != MutExHookGroup::NO_GROUP) {
-      t_ActiveGroups |= kHookGroupBit<Group>;
+    if ((t_ActiveHooks & kHookIdBit<Id>) != 0) {
+      return true;
     }
-  }
-
-  ~HookBitGuard() noexcept
-  {
     if constexpr (Group != MutExHookGroup::NO_GROUP) {
-      t_ActiveGroups &= ~kHookGroupBit<Group>;
+      constexpr uint32_t blockMask =
+          kHookGroupBit<MutExHookGroup::ALL_GROUPS> | kHookGroupBit<Group>;
+      if ((t_ActiveGroups & blockMask) != 0) {
+        return true;
+      }
     }
-    t_ActiveHooks &= ~kHookIdBit<Id>;
+    return false;
   }
 
-  HookBitGuard(const HookBitGuard&)            = delete;
-  HookBitGuard& operator=(const HookBitGuard&) = delete;
-};
+  template <MutExHookGroup Group, HookId Id>
+  struct HookBitGuard
+  {
+    HookBitGuard() noexcept
+    {
+      t_ActiveHooks |= kHookIdBit<Id>;
+      if constexpr (Group != MutExHookGroup::NO_GROUP) {
+        t_ActiveGroups |= kHookGroupBit<Group>;
+      }
+    }
 
-struct RestoreLastErrorGuard
-{
-  DWORD value;
-  explicit RestoreLastErrorGuard(DWORD v) noexcept : value(v) {}
-  ~RestoreLastErrorGuard() noexcept { ::SetLastError(value); }
-  RestoreLastErrorGuard(const RestoreLastErrorGuard&)            = delete;
-  RestoreLastErrorGuard& operator=(const RestoreLastErrorGuard&) = delete;
-};
+    ~HookBitGuard() noexcept
+    {
+      if constexpr (Group != MutExHookGroup::NO_GROUP) {
+        t_ActiveGroups &= ~kHookGroupBit<Group>;
+      }
+      t_ActiveHooks &= ~kHookIdBit<Id>;
+    }
+
+    HookBitGuard(const HookBitGuard&)            = delete;
+    HookBitGuard& operator=(const HookBitGuard&) = delete;
+  };
+
+  struct RestoreLastErrorGuard
+  {
+    DWORD value;
+    explicit RestoreLastErrorGuard(DWORD v) noexcept : value(v) {}
+    ~RestoreLastErrorGuard() noexcept { ::SetLastError(value); }
+    RestoreLastErrorGuard(const RestoreLastErrorGuard&)            = delete;
+    RestoreLastErrorGuard& operator=(const RestoreLastErrorGuard&) = delete;
+  };
 
 }  // namespace detail
 

@@ -151,8 +151,7 @@ public:
   uint32_t internPrefixLocked(const SharedWriteLock& /*lock*/,
                               std::string_view dirPrefix)
   {
-    const uint32_t curEpoch =
-        m_TreeMeta->prefixEpoch.load(std::memory_order_acquire);
+    const uint32_t curEpoch = m_TreeMeta->prefixEpoch.load(std::memory_order_acquire);
     if (m_PrefixCacheGen != m_LocalGeneration || m_PrefixCacheEpoch != curEpoch) {
       m_LocalPrefixCache.clear();
       m_PrefixCacheGen   = m_LocalGeneration;
@@ -177,8 +176,7 @@ public:
     }
 
     if (count >= kMaxPrefixes) {
-      USVFS_THROW_EXCEPTION(
-          usage_error() << ex_msg("SHM interned prefix table full"));
+      USVFS_THROW_EXCEPTION(usage_error() << ex_msg("SHM interned prefix table full"));
     }
 
     const uint32_t chunkIdx = count / kPrefixChunkSize;
@@ -521,11 +519,12 @@ public:
 
     typename TreeT::NodePtrT existing = parent->node(leafName);
     if (!existing) {
-      VoidAllocatorT alloc             = allocator();
-      TreeT* node                      = createSubNode(alloc, leafName, flags, data);
-      typename TreeT::NodePtrT newNode = createSubPtr(m_SHM->get_segment_manager(), node);
-      newNode->m_Self                  = TreeT::WeakPtrT(newNode);
-      newNode->m_Parent                = parent->m_Self;
+      VoidAllocatorT alloc = allocator();
+      TreeT* node          = createSubNode(alloc, leafName, flags, data);
+      typename TreeT::NodePtrT newNode =
+          createSubPtr(m_SHM->get_segment_manager(), node);
+      newNode->m_Self   = TreeT::WeakPtrT(newNode);
+      newNode->m_Parent = parent->m_Self;
       parent->set(newNode);
       return newNode;
     } else if (overwrite) {
@@ -698,10 +697,7 @@ private:
               "", true, TreeT::NodePtrT(), data, VoidAllocatorT(segmentManager))),
           prefixChunks(
               segmentManager->construct<PrefixChunkTable>(bi::anonymous_instance)()),
-          referenceCount(0),
-          outdated(0),
-          writerActive(0),
-          prefixCount(0),
+          referenceCount(0), outdated(0), writerActive(0), prefixCount(0),
           prefixEpoch(0)
     {}
 
@@ -717,7 +713,8 @@ private:
   };
 
   // bi::offset_ptr<T, int32_t, uint64_t> is 8 bytes on both x86 and x64.
-  static_assert(sizeof(OffsetPtrT<TreeT>) == 8, "OffsetPtrT must be 8 bytes on x86/x64");
+  static_assert(sizeof(OffsetPtrT<TreeT>) == 8,
+                "OffsetPtrT must be 8 bytes on x86/x64");
   static_assert(sizeof(OffsetPtrT<PrefixChunkTable>) == 8,
                 "OffsetPtrT<PrefixChunkTable> must be 8 bytes on x86/x64");
   static_assert(std::atomic<int32_t>::is_always_lock_free &&
@@ -778,7 +775,8 @@ private:
                                 bool sharedSlot) noexcept
   {
     if (meta != nullptr && !sharedSlot && slotIdx < kMaxReaderSlots) {
-      if (meta->readerSlots[slotIdx].activeReaders.load(std::memory_order_acquire) == 0) {
+      if (meta->readerSlots[slotIdx].activeReaders.load(std::memory_order_acquire) ==
+          0) {
         meta->readerSlots[slotIdx].pid.store(0, std::memory_order_release);
       }
     }
@@ -908,8 +906,7 @@ private:
         base->set(newNode);
         return newNode;
       } else if (overwrite) {
-        dataAssign(newNode->m_Data,
-                   createData<typename TreeT::DataT, T>(data, alloc));
+        dataAssign(newNode->m_Data, createData<typename TreeT::DataT, T>(data, alloc));
         newNode->m_Flags = static_cast<usvfs::shared::TreeFlags>(flags);
         return newNode;
       } else {
@@ -919,10 +916,10 @@ private:
       typename TreeT::NodePtrT child = base->node(path.current());
 
       if (!child) {
-        child = createSubPtr(segMgr, createSubNode(alloc, path.current(),
-                                                   FLAG_DIRECTORY | FLAG_DUMMY,
-                                                   createEmpty(segMgr)));
-        child->m_Self   = TreeT::WeakPtrT(child);
+        child         = createSubPtr(segMgr, createSubNode(alloc, path.current(),
+                                                           FLAG_DIRECTORY | FLAG_DUMMY,
+                                                           createEmpty(segMgr)));
+        child->m_Self = TreeT::WeakPtrT(child);
         child->m_Parent = base->m_Self;
         base->set(child);
       }
@@ -967,7 +964,8 @@ private:
       const uint32_t chunkIdx   = i / kPrefixChunkSize;
       const uint32_t slotIdx    = i % kPrefixChunkSize;
       const PrefixChunk* sChunk = srcTable->chunks[chunkIdx].get();
-      const StringT* srcStr     = sChunk != nullptr ? sChunk->slots[slotIdx].get() : nullptr;
+      const StringT* srcStr =
+          sChunk != nullptr ? sChunk->slots[slotIdx].get() : nullptr;
       if (srcStr != nullptr) {
         if (dstTable->chunks[chunkIdx] == nullptr) {
           dstTable->chunks[chunkIdx] =
@@ -1059,7 +1057,7 @@ private:
     }
 
     std::shared_ptr<SharedMemoryT> newSHM(shm);
-    SegmentManagerT* newMgr = newSHM->get_segment_manager();
+    SegmentManagerT* newMgr                            = newSHM->get_segment_manager();
     std::pair<TreeMeta*, SharedMemoryT::size_type> res = newSHM->find<TreeMeta>("Meta");
 
     TreeMeta* oldMeta                     = m_TreeMeta;
@@ -1105,9 +1103,8 @@ private:
     m_SharedSlot = newSharedSlot;
     ++m_LocalGeneration;
     m_LocalPrefixCache.clear();
-    m_PrefixCacheGen = m_LocalGeneration;
-    m_PrefixCacheEpoch =
-        m_TreeMeta->prefixEpoch.load(std::memory_order_acquire);
+    m_PrefixCacheGen   = m_LocalGeneration;
+    m_PrefixCacheEpoch = m_TreeMeta->prefixEpoch.load(std::memory_order_acquire);
 
     return deadSHMName;
   }

@@ -140,11 +140,10 @@ int runStormMode(const std::wstring& mountDir)
 
         const DWORD attr = ::GetFileAttributesW(path.c_str());
         if (attr != INVALID_FILE_ATTRIBUTES) {
-          HANDLE h = ::CreateFileW(path.c_str(), GENERIC_READ,
-                                   FILE_SHARE_READ | FILE_SHARE_WRITE |
-                                       FILE_SHARE_DELETE,
-                                   nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
-                                   nullptr);
+          HANDLE h =
+              ::CreateFileW(path.c_str(), GENERIC_READ,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
           if (h != INVALID_HANDLE_VALUE) {
             ::GetFinalPathNameByHandleW(h, finalBuf, _countof(finalBuf),
                                         FILE_NAME_NORMALIZED);
@@ -182,10 +181,10 @@ int runStormMode(const std::wstring& mountDir)
         const std::wstring p1 = mountDir + leaf1;
         const std::wstring p2 = mountDir + leaf2;
 
-        HANDLE h = ::CreateFileW(
-            p1.c_str(), GENERIC_READ | GENERIC_WRITE | DELETE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        HANDLE h =
+            ::CreateFileW(p1.c_str(), GENERIC_READ | GENERIC_WRITE | DELETE,
+                          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                          nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (h == INVALID_HANDLE_VALUE) {
           std::fwprintf(stderr, L"[storm] CreateFileW(%ls) failed err=%lu\n",
                         p1.c_str(), ::GetLastError());
@@ -231,8 +230,7 @@ int runStormMode(const std::wstring& mountDir)
           disp.DeleteFile = TRUE;
           if (!::SetFileInformationByHandle(h, FileDispositionInfo, &disp,
                                             sizeof(disp))) {
-            std::fwprintf(stderr,
-                          L"[storm] FileDispositionInfo(1b) failed err=%lu\n",
+            std::fwprintf(stderr, L"[storm] FileDispositionInfo(1b) failed err=%lu\n",
                           ::GetLastError());
             failures.fetch_add(1, std::memory_order_relaxed);
           }
@@ -314,16 +312,27 @@ int runShmGrowReaderMode(const std::wstring& shmName,
 
         // Mirror HookContext::readAccess(): check isOutdated() under shared lock,
         // upgrade to exclusive lock only when reassigning to a newer SHM block.
-        struct SharedGuard {
+        struct SharedGuard
+        {
           SRWLOCK* l;
           bool held{true};
           explicit SharedGuard(SRWLOCK* lock) : l(lock) { ::AcquireSRWLockShared(l); }
-          void release() { if (held) { ::ReleaseSRWLockShared(l); held = false; } }
+          void release()
+          {
+            if (held) {
+              ::ReleaseSRWLockShared(l);
+              held = false;
+            }
+          }
           ~SharedGuard() { release(); }
         };
-        struct ExclusiveGuard {
+        struct ExclusiveGuard
+        {
           SRWLOCK* l;
-          explicit ExclusiveGuard(SRWLOCK* lock) : l(lock) { ::AcquireSRWLockExclusive(l); }
+          explicit ExclusiveGuard(SRWLOCK* lock) : l(lock)
+          {
+            ::AcquireSRWLockExclusive(l);
+          }
           ~ExclusiveGuard() { ::ReleaseSRWLockExclusive(l); }
         };
         try {
@@ -340,7 +349,7 @@ int runShmGrowReaderMode(const std::wstring& shmName,
             SharedGuard sg(&treeLock);
             const IntContainer& constTree = tree;
             constTree.withReadLock([&]() {
-              foundVal = -1;
+              foundVal         = -1;
               const auto* node = constTree->findNodeRaw(keyPath);
               if (node != nullptr) {
                 foundVal = node->data();
@@ -377,7 +386,7 @@ int runShmGrowReaderMode(const std::wstring& shmName,
   tree.ensureUpToDate();
   int tailVal = -1;
   tree.withReadLock([&]() {
-    tailVal = -1;
+    tailVal          = -1;
     const auto* node = tree->findNodeRaw(R"(C:\grow\g_3199.txt)");
     if (node != nullptr) {
       tailVal = node->data();
@@ -396,8 +405,8 @@ int runHoldLogMutexMode(const std::wstring& shmName, const std::wstring& eventNa
   }
 
   const std::wstring mutexName = L"Local\\usvfs_log_mutex_" + shmName;
-  HANDLE hMutex = ::OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, FALSE,
-                               mutexName.c_str());
+  HANDLE hMutex =
+      ::OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, FALSE, mutexName.c_str());
   if (hMutex == nullptr) {
     ::CloseHandle(hReady);
     return 41;

@@ -160,7 +160,7 @@ int main(int argc, char** argv)
       constexpr DWORD kProcessAccess = PROCESS_VM_OPERATION | PROCESS_VM_WRITE |
                                        PROCESS_VM_READ | PROCESS_QUERY_INFORMATION |
                                        PROCESS_CREATE_THREAD | SYNCHRONIZE;
-      HANDLE processHandle = OpenProcess(kProcessAccess, FALSE, pid);
+      HANDLE processHandle           = OpenProcess(kProcessAccess, FALSE, pid);
       ON_BLOCK_EXIT([processHandle]() {
         if (processHandle != nullptr) {
           CloseHandle(processHandle);
@@ -176,7 +176,7 @@ int main(int argc, char** argv)
         constexpr DWORD kThreadAccess = THREAD_GET_CONTEXT | THREAD_SET_CONTEXT |
                                         THREAD_SUSPEND_RESUME |
                                         THREAD_QUERY_INFORMATION;
-        threadHandle = OpenThread(kThreadAccess, FALSE, tid);
+        threadHandle                  = OpenThread(kThreadAccess, FALSE, tid);
       }
       ON_BLOCK_EXIT([threadHandle]() {
         if (threadHandle != nullptr && threadHandle != INVALID_HANDLE_VALUE) {

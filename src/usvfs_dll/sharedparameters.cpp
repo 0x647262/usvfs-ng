@@ -12,84 +12,86 @@ namespace usvfs
 namespace detail
 {
 
-namespace
-{
-std::wstring makeParamsMutexName(std::string_view instanceName)
-{
-  std::wstring name = L"Local\\usvfs_params_mutex_";
-  name.reserve(name.size() + instanceName.size());
-  for (unsigned char ch : instanceName) {
-    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-        (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' || ch == '.') {
-      name.push_back(static_cast<wchar_t>(ch));
-    } else {
-      name.push_back(L'_');
-    }
-  }
-  return name;
-}
-
-HANDLE getOrCreateParamsMutex(std::string_view instanceName) noexcept
-{
-  // Intentionally leaked heap singletons avoid static destruction-order UB
-  // during DLL_PROCESS_DETACH.
-  static auto* cacheLock = new std::mutex();
-  static auto* cache     = new std::unordered_map<std::string, HANDLE>();
-
-  try {
-    const std::string key(instanceName);
-    std::lock_guard<std::mutex> guard(*cacheLock);
-    auto it = cache->find(key);
-    if (it != cache->end()) {
-      return it->second;
-    }
-
-    const std::wstring mutexName = makeParamsMutexName(instanceName);
-    HANDLE hMutex                = ::CreateMutexW(nullptr, FALSE, mutexName.c_str());
-    if (hMutex != nullptr) {
-      cache->emplace(key, hMutex);
-    }
-    return hMutex;
-  } catch (...) {
-    return nullptr;
-  }
-}
-}  // namespace
-
-// Crash-safe cross-process mutex guard replacing boost::interprocess::interprocess_mutex
-// while preserving SharedParameters binary layout (m_mutex remains reserved bytes).
-class ParamsMutexLock
-{
-public:
-  explicit ParamsMutexLock(std::string_view instanceName) noexcept
-      : m_Handle(getOrCreateParamsMutex(instanceName))
+  namespace
   {
-    if (m_Handle != nullptr) {
-      const DWORD res = ::WaitForSingleObject(m_Handle, INFINITE);
-      m_Owned         = (res == WAIT_OBJECT_0 || res == WAIT_ABANDONED);
+    std::wstring makeParamsMutexName(std::string_view instanceName)
+    {
+      std::wstring name = L"Local\\usvfs_params_mutex_";
+      name.reserve(name.size() + instanceName.size());
+      for (unsigned char ch : instanceName) {
+        if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+            (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' || ch == '.') {
+          name.push_back(static_cast<wchar_t>(ch));
+        } else {
+          name.push_back(L'_');
+        }
+      }
+      return name;
     }
-  }
 
-  ~ParamsMutexLock() noexcept
+    HANDLE getOrCreateParamsMutex(std::string_view instanceName) noexcept
+    {
+      // Intentionally leaked heap singletons avoid static destruction-order UB
+      // during DLL_PROCESS_DETACH.
+      static auto* cacheLock = new std::mutex();
+      static auto* cache     = new std::unordered_map<std::string, HANDLE>();
+
+      try {
+        const std::string key(instanceName);
+        std::lock_guard<std::mutex> guard(*cacheLock);
+        auto it = cache->find(key);
+        if (it != cache->end()) {
+          return it->second;
+        }
+
+        const std::wstring mutexName = makeParamsMutexName(instanceName);
+        HANDLE hMutex = ::CreateMutexW(nullptr, FALSE, mutexName.c_str());
+        if (hMutex != nullptr) {
+          cache->emplace(key, hMutex);
+        }
+        return hMutex;
+      } catch (...) {
+        return nullptr;
+      }
+    }
+  }  // namespace
+
+  // Crash-safe cross-process mutex guard replacing
+  // boost::interprocess::interprocess_mutex while preserving SharedParameters binary
+  // layout (m_mutex remains reserved bytes).
+  class ParamsMutexLock
   {
-    if (m_Owned && m_Handle != nullptr) {
-      ::ReleaseMutex(m_Handle);
+  public:
+    explicit ParamsMutexLock(std::string_view instanceName) noexcept
+        : m_Handle(getOrCreateParamsMutex(instanceName))
+    {
+      if (m_Handle != nullptr) {
+        const DWORD res = ::WaitForSingleObject(m_Handle, INFINITE);
+        m_Owned         = (res == WAIT_OBJECT_0 || res == WAIT_ABANDONED);
+      }
     }
+
+    ~ParamsMutexLock() noexcept
+    {
+      if (m_Owned && m_Handle != nullptr) {
+        ::ReleaseMutex(m_Handle);
+      }
+    }
+
+    ParamsMutexLock(const ParamsMutexLock&)            = delete;
+    ParamsMutexLock& operator=(const ParamsMutexLock&) = delete;
+
+  private:
+    HANDLE m_Handle{nullptr};
+    bool m_Owned{false};
+  };
+
+  // Exported internally for HookContext::retrieveParameters() to synchronize
+  // find/construct.
+  HANDLE getSharedParametersMutex(std::string_view instanceName) noexcept
+  {
+    return getOrCreateParamsMutex(instanceName);
   }
-
-  ParamsMutexLock(const ParamsMutexLock&)            = delete;
-  ParamsMutexLock& operator=(const ParamsMutexLock&) = delete;
-
-private:
-  HANDLE m_Handle{nullptr};
-  bool m_Owned{false};
-};
-
-// Exported internally for HookContext::retrieveParameters() to synchronize find/construct.
-HANDLE getSharedParametersMutex(std::string_view instanceName) noexcept
-{
-  return getOrCreateParamsMutex(instanceName);
-}
 
 }  // namespace detail
 

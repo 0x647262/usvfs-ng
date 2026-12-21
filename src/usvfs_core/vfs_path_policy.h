@@ -188,8 +188,7 @@ struct CommandLineToken
 // Pure C++20 extractor for the leading executable token in a Win32 command line.
 // Handles leading whitespace, quoted paths with escaped quotes, unterminated
 // quotes, unquoted tokens, empty strings, and trailing arguments.
-constexpr CommandLineToken
-extractCommandLineToken(std::wstring_view cmdLine) noexcept
+constexpr CommandLineToken extractCommandLineToken(std::wstring_view cmdLine) noexcept
 {
   CommandLineToken out;
   size_t start = 0;
@@ -237,8 +236,7 @@ extractCommandLineToken(std::wstring_view cmdLine) noexcept
 // Returns true when a DOS/NT path requires lexical canonicalization
 // (forward slashes, dot/dotdot segments, interior double backslashes, or
 // non-verbatim trailing spaces/dots on a segment).
-constexpr bool needsLexicalCanonicalize(std::wstring_view path,
-                                        bool verbatim) noexcept
+constexpr bool needsLexicalCanonicalize(std::wstring_view path, bool verbatim) noexcept
 {
   const bool isVerbatim = verbatim || hasNtPrefix(path);
   for (size_t i = 0; i < path.size(); ++i) {
@@ -318,7 +316,7 @@ inline std::wstring canonicalizeLexical(std::wstring_view rawPath, bool verbatim
     return c == L'\\' || c == L'/';
   };
 
-  std::wstring result = prefix;
+  std::wstring result          = prefix;
   constexpr size_t kStackDepth = 64;
   size_t stackOffsets[kStackDepth];
   std::vector<size_t> heapOffsets;
@@ -403,49 +401,50 @@ inline std::wstring canonicalizeLexical(std::wstring_view rawPath)
 
 namespace detail
 {
-inline void appendUtf8CodePoint(std::string& out, uint32_t cp)
-{
-  if (cp < 0x80u) {
-    out.push_back(static_cast<char>(cp));
-  } else if (cp < 0x800u) {
-    out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
-    out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-  } else if (cp < 0x10000u) {
-    out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
-    out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
-    out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-  } else {
-    out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
-    out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
-    out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
-    out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+  inline void appendUtf8CodePoint(std::string& out, uint32_t cp)
+  {
+    if (cp < 0x80u) {
+      out.push_back(static_cast<char>(cp));
+    } else if (cp < 0x800u) {
+      out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+      out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else if (cp < 0x10000u) {
+      out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+      out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+      out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else {
+      out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+      out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+      out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+      out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    }
   }
-}
 
-inline void encodeUtf16ToUtf8(std::wstring_view wide, std::string& out)
-{
-  out.clear();
-  out.reserve(wide.size());
-  for (size_t i = 0; i < wide.size(); ++i) {
-    uint32_t cp = static_cast<uint32_t>(static_cast<uint16_t>(wide[i]));
-    if (cp >= 0xD800u && cp <= 0xDBFFu) {
-      if (i + 1 < wide.size()) {
-        const uint32_t low = static_cast<uint32_t>(static_cast<uint16_t>(wide[i + 1]));
-        if (low >= 0xDC00u && low <= 0xDFFFu) {
-          cp = 0x10000u + (((cp - 0xD800u) << 10) | (low - 0xDC00u));
-          ++i;
+  inline void encodeUtf16ToUtf8(std::wstring_view wide, std::string& out)
+  {
+    out.clear();
+    out.reserve(wide.size());
+    for (size_t i = 0; i < wide.size(); ++i) {
+      uint32_t cp = static_cast<uint32_t>(static_cast<uint16_t>(wide[i]));
+      if (cp >= 0xD800u && cp <= 0xDBFFu) {
+        if (i + 1 < wide.size()) {
+          const uint32_t low =
+              static_cast<uint32_t>(static_cast<uint16_t>(wide[i + 1]));
+          if (low >= 0xDC00u && low <= 0xDFFFu) {
+            cp = 0x10000u + (((cp - 0xD800u) << 10) | (low - 0xDC00u));
+            ++i;
+          } else {
+            cp = 0xFFFDu;
+          }
         } else {
           cp = 0xFFFDu;
         }
-      } else {
+      } else if (cp >= 0xDC00u && cp <= 0xDFFFu) {
         cp = 0xFFFDu;
       }
-    } else if (cp >= 0xDC00u && cp <= 0xDFFFu) {
-      cp = 0xFFFDu;
+      appendUtf8CodePoint(out, cp);
     }
-    appendUtf8CodePoint(out, cp);
   }
-}
 }  // namespace detail
 
 // Stack-buffered pure C++20 UTF-16 -> UTF-8 converter (zero Windows.h dependency).

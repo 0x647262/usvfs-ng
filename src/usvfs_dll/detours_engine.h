@@ -37,7 +37,7 @@ private:
     LPVOID hookProc{nullptr};
     LPVOID* origPtr{nullptr};
     LPVOID localTarget{nullptr};  // Address-stable slot if spec.origPtr == nullptr
-    LPVOID* ppTarget{nullptr};    // Persistent pointer slot passed to DetourAttach/Detach
+    LPVOID* ppTarget{nullptr};  // Persistent pointer slot passed to DetourAttach/Detach
     LPVOID restoreAddr{nullptr};
   };
 

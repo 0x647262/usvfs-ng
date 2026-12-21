@@ -99,7 +99,10 @@ private:
 
   bool usingHeap() const noexcept { return !m_Heap.empty(); }
   wchar_t* data() noexcept { return usingHeap() ? m_Heap.data() : m_Inline; }
-  const wchar_t* data() const noexcept { return usingHeap() ? m_Heap.data() : m_Inline; }
+  const wchar_t* data() const noexcept
+  {
+    return usingHeap() ? m_Heap.data() : m_Inline;
+  }
   size_t capacity() const noexcept
   {
     return usingHeap() ? m_Heap.capacity() : kInlineCapacity;

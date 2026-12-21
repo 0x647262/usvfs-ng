@@ -127,8 +127,7 @@ public:
         m_ThreadAttributes(reference.m_ThreadAttributes),
         m_InheritHandles(reference.m_InheritHandles),
         m_CreationFlags(std::move(reference.m_CreationFlags)),
-        m_Executed(reference.m_Executed),
-        m_StdoutPipe(reference.m_StdoutPipe)
+        m_Executed(reference.m_Executed), m_StdoutPipe(reference.m_StdoutPipe)
   {
     // stringstream should be moveable but it seems it isn't on mingw
     m_CommandLine << reference.m_CommandLine.rdbuf();

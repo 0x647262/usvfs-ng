@@ -175,8 +175,8 @@ TEST(VfsResolverTest, ResolveExistingPrefersDeleteTrackerOverTree)
   deletes.deleted[LR"(C:\game\data\a.txt)"] = LR"(C:\mods\deleted\a.txt)";
 
   uc::VfsResolver resolver(store, deletes);
-  auto dec = resolver.resolveExisting(LR"(C:\game\data\a.txt)",
-                                      LR"(C:\game\data\a.txt)");
+  auto dec =
+      resolver.resolveExisting(LR"(C:\game\data\a.txt)", LR"(C:\game\data\a.txt)");
   EXPECT_EQ(dec.action, uc::RerouteAction::Rerouted);
   EXPECT_TRUE(dec.wasRerouted);
   EXPECT_TRUE(dec.newReroute);
@@ -208,10 +208,9 @@ TEST(CreateDispositionPlannerTest, FileOpenFastPathSkipsHostStatsAndCreateTarget
   FakeHostFS hostFs;
 
   uc::CreateDispositionPlanner planner(store, deletes, hostFs);
-  auto dec = planner.planCreate(LR"(C:\game\data\skyrim.esm)",
-                                LR"(C:\game\data\skyrim.esm)",
-                                uc::CreateDispositionKind::OpenExisting, 0,
-                                uc::kInvalidFileAttributes);
+  auto dec = planner.planCreate(
+      LR"(C:\game\data\skyrim.esm)", LR"(C:\game\data\skyrim.esm)",
+      uc::CreateDispositionKind::OpenExisting, 0, uc::kInvalidFileAttributes);
 
   EXPECT_EQ(dec.action, uc::RerouteAction::Rerouted);
   EXPECT_EQ(dec.targetPath, LR"(C:\mods\base\skyrim.esm)");
@@ -227,10 +226,9 @@ TEST(CreateDispositionPlannerTest, CreateNewFailsWhenFileExists)
   FakeHostFS hostFs;
 
   uc::CreateDispositionPlanner planner(store, deletes, hostFs);
-  auto dec = planner.planCreate(LR"(C:\game\data\exists.txt)",
-                                LR"(C:\game\data\exists.txt)",
-                                uc::CreateDispositionKind::CreateNew,
-                                uc::kGenericWrite, 0);
+  auto dec =
+      planner.planCreate(LR"(C:\game\data\exists.txt)", LR"(C:\game\data\exists.txt)",
+                         uc::CreateDispositionKind::CreateNew, uc::kGenericWrite, 0);
 
   EXPECT_EQ(dec.action, uc::RerouteAction::GuaranteedFailure);
   EXPECT_EQ(dec.errorOverride, uc::kErrorFileExists);
@@ -243,9 +241,9 @@ TEST(CreateDispositionPlannerTest, TruncateExistingRequiresWriteAccess)
   FakeHostFS hostFs;
 
   uc::CreateDispositionPlanner planner(store, deletes, hostFs);
-  auto dec = planner.planCreate(LR"(C:\game\data\file.txt)",
-                                LR"(C:\game\data\file.txt)",
-                                uc::CreateDispositionKind::TruncateExisting, 0, 0);
+  auto dec =
+      planner.planCreate(LR"(C:\game\data\file.txt)", LR"(C:\game\data\file.txt)",
+                         uc::CreateDispositionKind::TruncateExisting, 0, 0);
 
   EXPECT_EQ(dec.action, uc::RerouteAction::GuaranteedFailure);
   EXPECT_EQ(dec.errorOverride, uc::kErrorInvalidParameter);
@@ -258,8 +256,7 @@ TEST(CreateDispositionPlannerTest, TruncateExistingOnMissingFileDoesNotCreateFil
   FakeHostFS hostFs;
 
   uc::CreateDispositionPlanner planner(store, deletes, hostFs);
-  auto dec = planner.planCreate(LR"(C:\game\data\new.txt)",
-                                LR"(C:\game\data\new.txt)",
+  auto dec = planner.planCreate(LR"(C:\game\data\new.txt)", LR"(C:\game\data\new.txt)",
                                 uc::CreateDispositionKind::TruncateExisting,
                                 uc::kGenericWrite, uc::kInvalidFileAttributes);
 
@@ -310,8 +307,7 @@ TEST(VfsPathPolicyTest, CanonicalizeLexicalCollapsesDoubleBackslashes)
 TEST(VfsPathPolicyTest, TrailingSpacesAndDotsStrippedOnlyForNonVerbatimPaths)
 {
   EXPECT_TRUE(uc::needsLexicalCanonicalize(LR"(C:\game\data \foo. )"));
-  EXPECT_EQ(uc::canonicalizeLexical(LR"(C:\game\data \foo. )"),
-            LR"(C:\game\data\foo)");
+  EXPECT_EQ(uc::canonicalizeLexical(LR"(C:\game\data \foo. )"), LR"(C:\game\data\foo)");
   EXPECT_EQ(uc::canonicalizeLexical(LR"(C:\game\bar..\sub...\leaf.)"),
             LR"(C:\game\bar\sub\leaf)");
 

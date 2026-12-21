@@ -155,7 +155,8 @@ void UnicodeString::update() noexcept
   constexpr size_t kMaxNtByteLen = 0xFFFEu;
   const size_t byteLen           = m_Size * sizeof(WCHAR);
   const size_t maxByteLen        = capacity() * sizeof(WCHAR);
-  m_Data.Length        = static_cast<USHORT>(byteLen < kMaxNtByteLen ? byteLen : kMaxNtByteLen);
+  m_Data.Length =
+      static_cast<USHORT>(byteLen < kMaxNtByteLen ? byteLen : kMaxNtByteLen);
   m_Data.MaximumLength =
       static_cast<USHORT>(maxByteLen < kMaxNtByteLen ? maxByteLen : kMaxNtByteLen);
   m_Data.Buffer = data();

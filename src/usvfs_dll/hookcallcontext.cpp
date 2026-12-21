@@ -29,45 +29,41 @@ thread_local uint64_t t_ActiveHooks  = 0;
 
 namespace
 {
-constexpr uint32_t groupBit(MutExHookGroup group) noexcept
-{
-  return 1u << static_cast<uint32_t>(group);
-}
+  constexpr uint32_t groupBit(MutExHookGroup group) noexcept
+  {
+    return 1u << static_cast<uint32_t>(group);
+  }
 
-bool acquireGroup(MutExHookGroup group) noexcept
-{
-  if (group == MutExHookGroup::NO_GROUP) {
+  bool acquireGroup(MutExHookGroup group) noexcept
+  {
+    if (group == MutExHookGroup::NO_GROUP) {
+      return true;
+    }
+    const uint32_t bit    = groupBit(group);
+    const uint32_t allBit = groupBit(MutExHookGroup::ALL_GROUPS);
+    if ((t_ActiveGroups & (bit | allBit)) != 0) {
+      return false;
+    }
+    t_ActiveGroups |= bit;
     return true;
   }
-  const uint32_t bit    = groupBit(group);
-  const uint32_t allBit = groupBit(MutExHookGroup::ALL_GROUPS);
-  if ((t_ActiveGroups & (bit | allBit)) != 0) {
-    return false;
-  }
-  t_ActiveGroups |= bit;
-  return true;
-}
 
-void releaseGroup(MutExHookGroup group) noexcept
-{
-  if (group != MutExHookGroup::NO_GROUP) {
-    t_ActiveGroups &= ~groupBit(group);
+  void releaseGroup(MutExHookGroup group) noexcept
+  {
+    if (group != MutExHookGroup::NO_GROUP) {
+      t_ActiveGroups &= ~groupBit(group);
+    }
   }
-}
 }  // namespace
 
 HookCallContext::HookCallContext()
-    : m_LastError(::GetLastError()),
-      m_Active(true),
-      m_OwnsGroup(false),
+    : m_LastError(::GetLastError()), m_Active(true), m_OwnsGroup(false),
       m_Group(MutExHookGroup::NO_GROUP)
 {}
 
 HookCallContext::HookCallContext(MutExHookGroup group)
-    : m_LastError(::GetLastError()),
-      m_Active(acquireGroup(group)),
-      m_OwnsGroup(m_Active && group != MutExHookGroup::NO_GROUP),
-      m_Group(group)
+    : m_LastError(::GetLastError()), m_Active(acquireGroup(group)),
+      m_OwnsGroup(m_Active && group != MutExHookGroup::NO_GROUP), m_Group(group)
 {}
 
 HookCallContext::HookCallContext(PreAcquiredTag, MutExHookGroup group,

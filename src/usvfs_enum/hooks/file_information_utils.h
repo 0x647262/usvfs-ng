@@ -358,8 +358,8 @@ inline void SetFileInformationFileName(FILE_INFORMATION_CLASS fileInformationCla
 /// (using offsetof, NOT sizeof which includes trailing WCHAR[1] padding).
 /// For structs without a FileName field, returns sizeof(Struct). Returns 0 for
 /// unknown classes.
-inline size_t GetFileInformationFixedHeaderSize(
-    FILE_INFORMATION_CLASS fileInformationClass) noexcept
+inline size_t
+GetFileInformationFixedHeaderSize(FILE_INFORMATION_CLASS fileInformationClass) noexcept
 {
   switch (fileInformationClass) {
     _APPLY_FILEINFO_FN(fixed_header_size);
@@ -368,8 +368,8 @@ inline size_t GetFileInformationFixedHeaderSize(
   }
 }
 
-inline bool FileInformationHasFileName(
-    FILE_INFORMATION_CLASS fileInformationClass) noexcept
+inline bool
+FileInformationHasFileName(FILE_INFORMATION_CLASS fileInformationClass) noexcept
 {
   switch (fileInformationClass) {
     _APPLY_FILEINFO_FN(has_filename);
@@ -378,9 +378,9 @@ inline bool FileInformationHasFileName(
   }
 }
 
-inline bool GetFileInformationNameLengthBytes(
-    FILE_INFORMATION_CLASS fileInformationClass, LPCVOID address,
-    ULONG& outBytes) noexcept
+inline bool
+GetFileInformationNameLengthBytes(FILE_INFORMATION_CLASS fileInformationClass,
+                                  LPCVOID address, ULONG& outBytes) noexcept
 {
   switch (fileInformationClass) {
     _APPLY_FILEINFO_FN(get_filename_length_bytes, address, outBytes);
@@ -390,8 +390,9 @@ inline bool GetFileInformationNameLengthBytes(
   }
 }
 
-inline void SetFileInformationNameLengthBytes(
-    FILE_INFORMATION_CLASS fileInformationClass, LPVOID address, ULONG bytes) noexcept
+inline void
+SetFileInformationNameLengthBytes(FILE_INFORMATION_CLASS fileInformationClass,
+                                  LPVOID address, ULONG bytes) noexcept
 {
   switch (fileInformationClass) {
     _APPLY_FILEINFO_FN(set_filename_length_bytes, address, bytes);
@@ -400,8 +401,8 @@ inline void SetFileInformationNameLengthBytes(
   }
 }
 
-inline void ClearFileInformationShortName(
-    FILE_INFORMATION_CLASS fileInformationClass, LPVOID address) noexcept
+inline void ClearFileInformationShortName(FILE_INFORMATION_CLASS fileInformationClass,
+                                          LPVOID address) noexcept
 {
   switch (fileInformationClass) {
     _APPLY_FILEINFO_FN(clear_shortname, address);
@@ -411,8 +412,7 @@ inline void ClearFileInformationShortName(
 }
 
 inline bool GetFileInformationAttributes(FILE_INFORMATION_CLASS fileInformationClass,
-                                         LPCVOID address,
-                                         ULONG& outAttributes) noexcept
+                                         LPCVOID address, ULONG& outAttributes) noexcept
 {
   switch (fileInformationClass) {
     _APPLY_FILEINFO_FN(get_file_attributes, address, outAttributes);

@@ -88,10 +88,7 @@ struct ByteEmitter
 
   size_t pos() const noexcept { return code.size(); }
 
-  void patchI8(size_t offset, int8_t v)
-  {
-    code[offset] = static_cast<uint8_t>(v);
-  }
+  void patchI8(size_t offset, int8_t v) { code[offset] = static_cast<uint8_t>(v); }
 
   void patchI32(size_t offset, int32_t v)
   {
@@ -350,7 +347,8 @@ std::vector<uint8_t> buildStubX64(bool hasReturnAddress, bool hasInit, bool skip
 #else
 // Builds a CET-safe x86 stub at offset 0. When `returnAddress != 0`, exits via
 // `jmp dword ptr [remoteRetAddrSlot]` (no pushed return slot / shadow-stack mismatch).
-// When `returnAddress == 0` (CreateRemoteThread entry), returns 0 via `xor eax, eax; ret 4`.
+// When `returnAddress == 0` (CreateRemoteThread entry), returns 0 via `xor eax, eax;
+// ret 4`.
 std::vector<uint8_t> buildStubX86(uint32_t returnAddress, uint32_t remoteRetAddrSlot,
                                   uint32_t loadLibraryW, uint32_t getProcAddress,
                                   uint32_t remoteDllPath, uint32_t remoteInitFunc,
@@ -475,13 +473,13 @@ REGWORD WriteInjectionStub(HANDLE processHandle, LPCWSTR dllName, LPCSTR initFun
     initBytes = std::strlen(initBuf) + 1;
   }
 
-  const bool hasUserData = (userData != nullptr && userDataSize > 0);
+  const bool hasUserData       = (userData != nullptr && userDataSize > 0);
   const size_t actualUserBytes = hasUserData ? userDataSize : 0;
 
   // Layout inside code/RO page(s) (allocated RW, then flipped to PAGE_EXECUTE_READ):
   //   [0x000 .. kDataOffset)             : stub machine code
-  //   [kDataOffset .. dllPathOffset)     : InjectStubData64 (x64) / uint32_t retAddr (x86)
-  //   [dllPathOffset .. initFuncOffset)  : NUL-terminated UTF-16 DLL path
+  //   [kDataOffset .. dllPathOffset)     : InjectStubData64 (x64) / uint32_t retAddr
+  //   (x86) [dllPathOffset .. initFuncOffset)  : NUL-terminated UTF-16 DLL path
   //   [initFuncOffset .. roEnd)          : NUL-terminated ANSI init function name
   // Optional writable page(s) (kept PAGE_READWRITE, non-executable):
   //   [codeRegionSize .. totalSize)      : mutable copy of userData (if any)
@@ -495,8 +493,9 @@ REGWORD WriteInjectionStub(HANDLE processHandle, LPCWSTR dllName, LPCSTR initFun
   const size_t roEnd          = initFuncOffset + initBytes;
   const size_t codeRegionSize = alignUp(roEnd, pageSize);
   const size_t userDataOffset = codeRegionSize;
-  const size_t totalSize =
-      hasUserData ? alignUp(codeRegionSize + actualUserBytes, pageSize) : codeRegionSize;
+  const size_t totalSize = hasUserData
+                               ? alignUp(codeRegionSize + actualUserBytes, pageSize)
+                               : codeRegionSize;
 
   PBYTE remoteBase = reinterpret_cast<PBYTE>(::VirtualAllocEx(
       processHandle, nullptr, totalSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
@@ -508,7 +507,8 @@ REGWORD WriteInjectionStub(HANDLE processHandle, LPCWSTR dllName, LPCSTR initFun
 
   const uintptr_t remoteBaseAddr = reinterpret_cast<uintptr_t>(remoteBase);
   const uintptr_t remoteDllPath  = remoteBaseAddr + dllPathOffset;
-  const uintptr_t remoteInitFunc = (initBytes > 0) ? (remoteBaseAddr + initFuncOffset) : 0;
+  const uintptr_t remoteInitFunc =
+      (initBytes > 0) ? (remoteBaseAddr + initFuncOffset) : 0;
   const uintptr_t remoteUserData = hasUserData ? (remoteBaseAddr + userDataOffset) : 0;
 
   std::memcpy(roPage.data() + dllPathOffset, dllName, dllChars * sizeof(WCHAR));
@@ -532,7 +532,8 @@ REGWORD WriteInjectionStub(HANDLE processHandle, LPCWSTR dllName, LPCSTR initFun
 #else
   const uint32_t retAddr32 = static_cast<uint32_t>(returnAddress);
   std::memcpy(roPage.data() + kDataOffset, &retAddr32, sizeof(retAddr32));
-  const uint32_t remoteRetAddrSlot = static_cast<uint32_t>(remoteBaseAddr + kDataOffset);
+  const uint32_t remoteRetAddrSlot =
+      static_cast<uint32_t>(remoteBaseAddr + kDataOffset);
 
   const std::vector<uint8_t> stub = buildStubX86(
       retAddr32, remoteRetAddrSlot, static_cast<uint32_t>(loadLibraryAddr),
@@ -641,7 +642,7 @@ void InjectLib::InjectDLL(HANDLE processHandle, HANDLE threadHandle, LPCWSTR dll
     const REGWORD stubAddress = WriteInjectionStub(processHandle, dllName, initFunction,
                                                    userData, userDataSize, skipInit, 0);
     DWORD remoteTid           = 0;
-    HANDLE remoteThread = ::CreateRemoteThread(
+    HANDLE remoteThread       = ::CreateRemoteThread(
         processHandle, nullptr, 0,
         reinterpret_cast<LPTHREAD_START_ROUTINE>(stubAddress), nullptr, 0, &remoteTid);
     if (remoteThread == nullptr) {

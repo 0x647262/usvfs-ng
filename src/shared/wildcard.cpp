@@ -146,9 +146,8 @@ asciiPartialMatch(std::basic_string_view<CharT> str,
   while (s < str.size()) {
     const bool isSep = StopOnSep && isDirSeparator(static_cast<uint32_t>(str[s]));
     if (p < pat.size() &&
-        ((pat[p] == kQMark && !isSep) ||
-         asciiToUpper(static_cast<char>(str[s])) ==
-             asciiToUpper(static_cast<char>(pat[p])))) {
+        ((pat[p] == kQMark && !isSep) || asciiToUpper(static_cast<char>(str[s])) ==
+                                             asciiToUpper(static_cast<char>(pat[p])))) {
       ++s;
       ++p;
     } else if (p < pat.size() && pat[p] == kStar) {
@@ -175,9 +174,8 @@ asciiPartialMatch(std::basic_string_view<CharT> str,
 // folding. Returns unconsumed remainder of `pat` (empty view on full match),
 // or default view (data() == nullptr) on mismatch.
 template <typename CharT, bool StopOnSep>
-std::basic_string_view<CharT>
-ntfsDosPartialMatch(std::basic_string_view<CharT> str,
-                    std::basic_string_view<CharT> pat)
+std::basic_string_view<CharT> ntfsDosPartialMatch(std::basic_string_view<CharT> str,
+                                                  std::basic_string_view<CharT> pat)
 {
   std::vector<uint32_t> sCps;
   std::vector<uint32_t> pCps;
@@ -222,7 +220,7 @@ ntfsDosPartialMatch(std::basic_string_view<CharT> str,
       if (!curr[p]) {
         continue;
       }
-      anyActive       = true;
+      anyActive         = true;
       const uint32_t pc = pCps[p];
       if (pc == '*' || pc == '<' || (pc == '"' && s == n) ||
           (pc == '>' && (s == n || sCps[s] == '.'))) {
@@ -295,9 +293,8 @@ ntfsDosPartialMatch(std::basic_string_view<CharT> str,
 }
 
 template <typename CharT, bool StopOnSep>
-std::basic_string_view<CharT>
-dispatchPartialMatch(std::basic_string_view<CharT> str,
-                     std::basic_string_view<CharT> pat)
+std::basic_string_view<CharT> dispatchPartialMatch(std::basic_string_view<CharT> str,
+                                                   std::basic_string_view<CharT> pat)
 {
   if (!needsDosOrUnicodeMatcher(str, pat)) {
     return asciiPartialMatch<CharT, StopOnSep>(str, pat);
@@ -309,7 +306,7 @@ template <typename CharT, bool StopOnSep>
 bool dispatchFullMatch(std::basic_string_view<CharT> str,
                        std::basic_string_view<CharT> pattern)
 {
-  str = stripLeadingDots(str);
+  str            = stripLeadingDots(str);
   const auto rem = dispatchPartialMatch<CharT, StopOnSep>(str, pattern);
   if (rem.data() != nullptr && rem.empty()) {
     return true;
@@ -356,7 +353,7 @@ bool Match(LPCSTR pszString, LPCSTR pszMatch)
 
 std::string_view PartialMatch(std::string_view str, std::string_view pattern)
 {
-  str = stripLeadingDots(str);
+  str            = stripLeadingDots(str);
   const auto rem = dispatchPartialMatch<char, true>(str, pattern);
   if (rem.data() != nullptr && rem.empty()) {
     return rem;

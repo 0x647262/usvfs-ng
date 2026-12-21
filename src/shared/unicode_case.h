@@ -33,21 +33,21 @@ namespace usvfs::shared
 namespace detail
 {
 
-using RtlUpcaseUnicodeCharFn = WCHAR(NTAPI*)(WCHAR SourceCharacter);
+  using RtlUpcaseUnicodeCharFn = WCHAR(NTAPI*)(WCHAR SourceCharacter);
 
-inline RtlUpcaseUnicodeCharFn resolveRtlUpcaseUnicodeChar() noexcept
-{
-  static std::atomic<uintptr_t> s_Cached{0};
-  uintptr_t raw = s_Cached.load(std::memory_order_acquire);
-  if (raw == 0) {
-    HMODULE ntdll = ::GetModuleHandleW(L"ntdll.dll");
-    FARPROC proc =
-        ntdll != nullptr ? ::GetProcAddress(ntdll, "RtlUpcaseUnicodeChar") : nullptr;
-    raw = proc != nullptr ? reinterpret_cast<uintptr_t>(proc) : uintptr_t{1};
-    s_Cached.store(raw, std::memory_order_release);
+  inline RtlUpcaseUnicodeCharFn resolveRtlUpcaseUnicodeChar() noexcept
+  {
+    static std::atomic<uintptr_t> s_Cached{0};
+    uintptr_t raw = s_Cached.load(std::memory_order_acquire);
+    if (raw == 0) {
+      HMODULE ntdll = ::GetModuleHandleW(L"ntdll.dll");
+      FARPROC proc =
+          ntdll != nullptr ? ::GetProcAddress(ntdll, "RtlUpcaseUnicodeChar") : nullptr;
+      raw = proc != nullptr ? reinterpret_cast<uintptr_t>(proc) : uintptr_t{1};
+      s_Cached.store(raw, std::memory_order_release);
+    }
+    return raw > uintptr_t{1} ? reinterpret_cast<RtlUpcaseUnicodeCharFn>(raw) : nullptr;
   }
-  return raw > uintptr_t{1} ? reinterpret_cast<RtlUpcaseUnicodeCharFn>(raw) : nullptr;
-}
 
 }  // namespace detail
 
@@ -99,8 +99,7 @@ inline uint32_t utf8DecodeNext(const char* ptr, size_t len, size_t& pos) noexcep
       const unsigned char b1 = static_cast<unsigned char>(ptr[pos + 1]);
       const unsigned char b2 = static_cast<unsigned char>(ptr[pos + 2]);
       if ((b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80) {
-        const uint32_t cp =
-            ((b0 & 0x0Fu) << 12) | ((b1 & 0x3Fu) << 6) | (b2 & 0x3Fu);
+        const uint32_t cp = ((b0 & 0x0Fu) << 12) | ((b1 & 0x3Fu) << 6) | (b2 & 0x3Fu);
         if (cp >= 0x800 && !(cp >= 0xD800 && cp <= 0xDFFF)) {
           pos += 3;
           return cp;
@@ -133,9 +132,9 @@ inline uint32_t utf8DecodeNext(const char* ptr, size_t len, size_t& pos) noexcep
 
 inline uint32_t foldCodepoint(uint32_t cp) noexcept
 {
-  return cp <= 0xFFFFu ? static_cast<uint32_t>(
-                             upcaseUnicodeChar(static_cast<wchar_t>(cp)))
-                       : cp;
+  return cp <= 0xFFFFu
+             ? static_cast<uint32_t>(upcaseUnicodeChar(static_cast<wchar_t>(cp)))
+             : cp;
 }
 
 /// Fast, allocation-free NTFS-consistent case-insensitive UTF-8 comparison.
@@ -204,9 +203,8 @@ inline size_t utf16HashCaseInsensitive(std::wstring_view s,
   constexpr size_t kOffset = sizeof(size_t) >= 8
                                  ? static_cast<size_t>(14695981039346656037ULL)
                                  : static_cast<size_t>(2166136261U);
-  constexpr size_t kPrime  = sizeof(size_t) >= 8
-                                 ? static_cast<size_t>(1099511628211ULL)
-                                 : static_cast<size_t>(16777619U);
+  constexpr size_t kPrime  = sizeof(size_t) >= 8 ? static_cast<size_t>(1099511628211ULL)
+                                                 : static_cast<size_t>(16777619U);
   size_t h                 = kOffset;
   for (wchar_t ch : s) {
     if (treatSlashAsBackslash && ch == L'/') {

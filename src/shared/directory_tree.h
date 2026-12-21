@@ -262,12 +262,8 @@ public:
    **/
   DirectoryTree(std::string_view name, TreeFlags flags, const NodePtrT& parent,
                 const NodeDataT& data, const VoidAllocatorT& allocator)
-      : m_Flags(flags),
-        m_Parent(parent),
-        m_Self(),
-        m_Name(name.begin(), name.end(), allocator),
-        m_Data(data),
-        m_Nodes(nullptr)
+      : m_Flags(flags), m_Parent(parent), m_Self(),
+        m_Name(name.begin(), name.end(), allocator), m_Data(data), m_Nodes(nullptr)
   {}
 
   ~DirectoryTree()
@@ -523,7 +519,8 @@ public:
     }
 
     // Fast path: exact leaf lookup with no wildcards or path separators.
-    if (!patView.empty() && patView.find_first_of("*?<>\"/\\") == std::string_view::npos) {
+    if (!patView.empty() &&
+        patView.find_first_of("*?<>\"/\\") == std::string_view::npos) {
       auto it = m_Nodes->find(patView);
       if (it != m_Nodes->end()) {
         result.push_back(*it);
@@ -597,8 +594,8 @@ public:
   {
     if (m_Nodes == nullptr) {
       SegmentManagerT* segMgr = m_Name.get_allocator().get_segment_manager();
-      m_Nodes                 = segMgr->construct<NodeMapT>(bi::anonymous_instance)(
-          VoidAllocatorT(segMgr));
+      m_Nodes =
+          segMgr->construct<NodeMapT>(bi::anonymous_instance)(VoidAllocatorT(segMgr));
     }
     return m_Nodes.get();
   }
@@ -754,7 +751,8 @@ public:
   OffsetPtrT<NodeMapT> m_Nodes;
 };
 
-// bi::offset_ptr<T, int32_t, uint64_t> stores a uint64_t offset: 8 bytes on x86 and x64.
+// bi::offset_ptr<T, int32_t, uint64_t> stores a uint64_t offset: 8 bytes on x86 and
+// x64.
 static_assert(sizeof(OffsetPtrT<void>) == 8, "OffsetPtrT must be 8 bytes on x86/x64");
 
 template <typename NodeDataT>

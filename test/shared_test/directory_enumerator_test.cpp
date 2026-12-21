@@ -68,14 +68,16 @@ TEST(FileInformationBufferWriterTest, BatchPackingAndAlignment)
   const auto e2 = makeDirEntry(L"longer_name.esp");
   const auto e3 = makeDirEntry(L"c");
 
-  ASSERT_EQ(STATUS_SUCCESS, writer.appendEntry(e1.data(), static_cast<ULONG>(e1.size())));
-  ASSERT_EQ(STATUS_SUCCESS, writer.appendEntry(e2.data(), static_cast<ULONG>(e2.size())));
-  ASSERT_EQ(STATUS_SUCCESS, writer.appendEntry(e3.data(), static_cast<ULONG>(e3.size())));
+  ASSERT_EQ(STATUS_SUCCESS,
+            writer.appendEntry(e1.data(), static_cast<ULONG>(e1.size())));
+  ASSERT_EQ(STATUS_SUCCESS,
+            writer.appendEntry(e2.data(), static_cast<ULONG>(e2.size())));
+  ASSERT_EQ(STATUS_SUCCESS,
+            writer.appendEntry(e3.data(), static_cast<ULONG>(e3.size())));
   writer.finalize();
 
   EXPECT_EQ(writer.entryCount(), 3u);
-  const auto names =
-      readAllNames(out, writer.bytesWritten(), FileDirectoryInformation);
+  const auto names = readAllNames(out, writer.bytesWritten(), FileDirectoryInformation);
   ASSERT_EQ(names.size(), 3u);
   EXPECT_EQ(names[0], L"a.txt");
   EXPECT_EQ(names[1], L"longer_name.esp");
@@ -103,9 +105,9 @@ TEST(FileInformationBufferWriterTest, OverflowAndInfoLengthMismatch)
 
   const size_t hdr = offsetof(FILE_DIRECTORY_INFORMATION, FileName);
   std::vector<uint8_t> exactHeader(hdr, 0);
-  usvfs::FileInformationBufferWriter hdrWriter(
-      exactHeader.data(), static_cast<ULONG>(exactHeader.size()),
-      FileDirectoryInformation);
+  usvfs::FileInformationBufferWriter hdrWriter(exactHeader.data(),
+                                               static_cast<ULONG>(exactHeader.size()),
+                                               FileDirectoryInformation);
   EXPECT_EQ(STATUS_BUFFER_OVERFLOW,
             hdrWriter.appendEntry(e1.data(), static_cast<ULONG>(e1.size())));
 }
@@ -115,7 +117,7 @@ TEST(FileInformationBufferWriterTest, OverrideNameClearsShortNameAndChecksBounds
   alignas(8) uint8_t out[256]{};
   usvfs::FileInformationBufferWriter writer(out, sizeof(out),
                                             FileBothDirectoryInformation);
-  const auto e = makeBothDirEntry(L"old.txt", L"OLD~1.TXT");
+  const auto e                   = makeBothDirEntry(L"old.txt", L"OLD~1.TXT");
   const std::wstring newLongName = L"a_much_longer_virtual_filename.plugin";
   ASSERT_EQ(STATUS_SUCCESS,
             writer.appendEntry(e.data(), static_cast<ULONG>(e.size()), newLongName));
@@ -157,7 +159,8 @@ TEST(VirtualDirectoryEnumeratorTest, ReusesParentHandleAndHandlesSingleEntry)
         }
         usvfs::FileInformationBufferWriter bulk(buffer, bufferSize, infoClass);
         for (const auto& kv : fakeFiles) {
-          if (bulk.appendEntry(kv.second.data(), static_cast<ULONG>(kv.second.size())) !=
+          if (bulk.appendEntry(kv.second.data(),
+                               static_cast<ULONG>(kv.second.size())) !=
               STATUS_SUCCESS) {
             break;
           }
@@ -170,7 +173,9 @@ TEST(VirtualDirectoryEnumeratorTest, ReusesParentHandleAndHandlesSingleEntry)
         ++openCount;
         return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(0x100 + openCount));
       },
-      [&](HANDLE) { ++closeCount; });
+      [&](HANDLE) {
+        ++closeCount;
+      });
 
   enumerator.setEntries({
       {LR"(C:\mods\m1\a.esp)", L"a.esp"},
@@ -178,7 +183,8 @@ TEST(VirtualDirectoryEnumeratorTest, ReusesParentHandleAndHandlesSingleEntry)
       {LR"(C:\mods\m1\b.esp)", L"b.esp"},
   });
 
-  // 2 entries in C:\mods\m1 (1 bulk open) + 1 entry in C:\mods\m2 (1 single open) = 2 opens!
+  // 2 entries in C:\mods\m1 (1 bulk open) + 1 entry in C:\mods\m2 (1 single open) = 2
+  // opens!
   alignas(8) uint8_t out[1024]{};
   usvfs::FileInformationBufferWriter writer(out, sizeof(out), FileDirectoryInformation);
   ASSERT_EQ(STATUS_SUCCESS, enumerator.fillBuffer(writer, false));
@@ -221,7 +227,9 @@ TEST(VirtualDirectoryEnumeratorTest, ShadowingSuppressesRealWithoutSuppressingVi
         bytesReturned = eVirt.size();
         return STATUS_SUCCESS;
       },
-      [](const std::wstring&) { return reinterpret_cast<HANDLE>(0x42); },
+      [](const std::wstring&) {
+        return reinterpret_cast<HANDLE>(0x42);
+      },
       [](HANDLE) {});
 
   enumerator.markShadowed(L"SHADOWED.ESP");
@@ -309,7 +317,9 @@ TEST(VirtualDirectoryEnumeratorTest, RestartPreservesEntriesAndResetsCursor)
         bytesReturned = e.size();
         return STATUS_SUCCESS;
       },
-      [](const std::wstring&) { return reinterpret_cast<HANDLE>(0x55); },
+      [](const std::wstring&) {
+        return reinterpret_cast<HANDLE>(0x55);
+      },
       [](HANDLE) {});
 
   enumerator.setEntries({{LR"(C:\Mods\M1\item.esp)", L"item.esp"}});
@@ -364,7 +374,9 @@ TEST(VirtualDirectoryEnumeratorTest, SortedEntriesReuseSingleHandleAndCloseOnFin
         ++openCount;
         return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(0x300 + openCount));
       },
-      [&](HANDLE) { ++closeCount; });
+      [&](HANDLE) {
+        ++closeCount;
+      });
 
   // Interleaved entries from 2 parent dirs sort contiguously => 1 bulk open/close each.
   enumerator.setEntries({
@@ -420,7 +432,9 @@ TEST(VirtualDirectoryEnumeratorTest, PreSplitEntriesShadowingDedupAndAliases)
         ++openCount;
         return reinterpret_cast<HANDLE>(static_cast<uintptr_t>(0x400 + openCount));
       },
-      [&](HANDLE) { ++closeCount; });
+      [&](HANDLE) {
+        ++closeCount;
+      });
 
   enumerator.setPreSplitEntries(
       {
@@ -439,8 +453,8 @@ TEST(VirtualDirectoryEnumeratorTest, PreSplitEntriesShadowingDedupAndAliases)
   std::vector<uint8_t> realBuf(512, 0);
   usvfs::FileInformationBufferWriter realWriter(
       realBuf.data(), static_cast<ULONG>(realBuf.size()), FileDirectoryInformation);
-  ASSERT_EQ(STATUS_SUCCESS,
-            realWriter.appendEntry(realKeep.data(), static_cast<ULONG>(realKeep.size())));
+  ASSERT_EQ(STATUS_SUCCESS, realWriter.appendEntry(
+                                realKeep.data(), static_cast<ULONG>(realKeep.size())));
   ASSERT_EQ(STATUS_SUCCESS,
             realWriter.appendEntry(realShadow1.data(),
                                    static_cast<ULONG>(realShadow1.size())));
@@ -491,13 +505,16 @@ TEST(VirtualDirectoryEnumeratorTest, FlatSlabDrainsTinyBuffersAndRestartClears)
         bytesReturned = bulk.bytesWritten();
         return STATUS_SUCCESS;
       },
-      [](const std::wstring&) { return reinterpret_cast<HANDLE>(0x777); },
+      [](const std::wstring&) {
+        return reinterpret_cast<HANDLE>(0x777);
+      },
       [](HANDLE) {});
 
   std::vector<usvfs::PreSplitDirectoryEntry> entries;
   for (int i = 0; i < 12; ++i) {
     std::wstring leaf = L"slab_file_" + std::to_wstring(i) + L".dat";
-    std::wstring virt = (i % 3 == 0) ? (L"alias_" + std::to_wstring(i) + L".dat") : leaf;
+    std::wstring virt =
+        (i % 3 == 0) ? (L"alias_" + std::to_wstring(i) + L".dat") : leaf;
     entries.push_back({LR"(C:\Mods\SlabMod)", leaf, virt});
   }
   enumerator.setPreSplitEntries(std::move(entries), /*shadowVirtualNames=*/true);
@@ -556,8 +573,8 @@ TEST(VirtualDirectoryEnumeratorTest, SkipFiltersAndNonAsciiCaseFolding)
   enumerator.markShadowed(L"\u041F\u0440\u0438\u0432\u0435\u0442.ltx");
 
   std::vector<uint8_t> buf(2048, 0);
-  usvfs::FileInformationBufferWriter writer(
-      buf.data(), static_cast<ULONG>(buf.size()), FileDirectoryInformation);
+  usvfs::FileInformationBufferWriter writer(buf.data(), static_cast<ULONG>(buf.size()),
+                                            FileDirectoryInformation);
   struct EntrySpec
   {
     const wchar_t* name;
@@ -567,11 +584,13 @@ TEST(VirtualDirectoryEnumeratorTest, SkipFiltersAndNonAsciiCaseFolding)
            EntrySpec{L"keep.esp", FILE_ATTRIBUTE_NORMAL},
            EntrySpec{L"hidden.MOHIDDEN", FILE_ATTRIBUTE_NORMAL},
            EntrySpec{L".GIT", FILE_ATTRIBUTE_DIRECTORY},
-           EntrySpec{L".git", FILE_ATTRIBUTE_NORMAL},              // file named .git kept
-           EntrySpec{L"dir.mohidden", FILE_ATTRIBUTE_DIRECTORY},   // dir ending in .mohidden kept
+           EntrySpec{L".git", FILE_ATTRIBUTE_NORMAL},  // file named .git kept
+           EntrySpec{L"dir.mohidden",
+                     FILE_ATTRIBUTE_DIRECTORY},  // dir ending in .mohidden kept
            EntrySpec{L"\u00FCbung.esp", FILE_ATTRIBUTE_NORMAL},
            EntrySpec{L"\u00E9p\u00E9e.nif", FILE_ATTRIBUTE_NORMAL},
-           EntrySpec{L"\u043F\u0440\u0438\u0432\u0435\u0442.ltx", FILE_ATTRIBUTE_NORMAL},
+           EntrySpec{L"\u043F\u0440\u0438\u0432\u0435\u0442.ltx",
+                     FILE_ATTRIBUTE_NORMAL},
            EntrySpec{L"also_keep.nif", FILE_ATTRIBUTE_NORMAL},
        }) {
     auto entry = makeDirEntry(spec.name, spec.attrs);
@@ -618,7 +637,9 @@ TEST(VirtualDirectoryEnumeratorTest, SelectivePatternAvoidsBulkScanOnSmallMatche
         ++bulkQueries;
         return STATUS_NO_MORE_FILES;
       },
-      [](const std::wstring&) { return reinterpret_cast<HANDLE>(0x888); },
+      [](const std::wstring&) {
+        return reinterpret_cast<HANDLE>(0x888);
+      },
       [](HANDLE) {});
 
   enumerator.setPreSplitEntries(
@@ -656,7 +677,9 @@ TEST(VirtualDirectoryEnumeratorTest, MovePreservesPendingSlabAndParentGroups)
         bytesReturned = bulk.bytesWritten();
         return STATUS_SUCCESS;
       },
-      [](const std::wstring&) { return reinterpret_cast<HANDLE>(0x999); },
+      [](const std::wstring&) {
+        return reinterpret_cast<HANDLE>(0x999);
+      },
       [](HANDLE) {});
 
   std::vector<usvfs::PreSplitDirectoryEntry> entries;

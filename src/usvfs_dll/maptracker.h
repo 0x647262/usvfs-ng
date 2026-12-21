@@ -66,7 +66,7 @@ public:
   {
     core::StoreLookupResult result;
     m_Table.withReadLock([&]() {
-      result = {};
+      result                      = {};
       const RedirectionTree* node = m_Table->findNodeRaw(utf8Path);
       if (node != nullptr && (node->data().hasTarget() || node->isDirectory())) {
         result.found       = true;
@@ -89,7 +89,7 @@ public:
     m_Table.withReadLock([&]() {
       result = {};
       std::vector<std::string_view> parts;
-      size_t deepestDepth          = 0;
+      size_t deepestDepth           = 0;
       const RedirectionTree* target = nullptr;
       m_Table->visitPathRaw(utf8Path, [&](const RedirectionTree* node) {
         parts.push_back(node->nameView());
@@ -150,8 +150,8 @@ struct OrigHostFileSystemAdapter
     std::wstring normalized;
     LPCWSTR queryPath = path;
 
-    if (view.size() >= 4 && view[0] == L'\\' && view[1] == L'?' &&
-        view[2] == L'?' && view[3] == L'\\') {
+    if (view.size() >= 4 && view[0] == L'\\' && view[1] == L'?' && view[2] == L'?' &&
+        view[3] == L'\\') {
       const std::wstring_view body = view.substr(4);
       normalized.reserve(body.size() + 4);
       normalized.assign(LR"(\\?\)");
@@ -224,10 +224,8 @@ public:
 
   RerouteW(RerouteW&& reference) noexcept
       : m_Buffer(std::move(reference.m_Buffer)),
-        m_RealPath(std::move(reference.m_RealPath)),
-        m_Rerouted(reference.m_Rerouted),
-        m_PathCreated(reference.m_PathCreated),
-        m_NewReroute(reference.m_NewReroute)
+        m_RealPath(std::move(reference.m_RealPath)), m_Rerouted(reference.m_Rerouted),
+        m_PathCreated(reference.m_PathCreated), m_NewReroute(reference.m_NewReroute)
   {
     m_FileName           = reference.m_FileName != nullptr ? m_Buffer.c_str() : nullptr;
     reference.m_FileName = nullptr;
@@ -488,8 +486,7 @@ public:
     }
     if (core::hasNtPrefix(inPath)) {
       const std::wstring_view body(inPath + 4);
-      if (body.size() >= 4 &&
-          core::startsWithIgnoreCase<wchar_t>(body, LR"(UNC\)")) {
+      if (body.size() >= 4 && core::startsWithIgnoreCase<wchar_t>(body, LR"(UNC\)")) {
         std::wstring unc;
         unc.reserve(body.size() - 2);
         unc.assign(LR"(\\)");
@@ -723,9 +720,8 @@ public:
       TreeRedirectionStoreAdapter store(context->redirectionTable());
       core::Utf8PathBuffer utf8Buf;
       const auto hit = store.lookup(utf8Buf.assign(canonicalView));
-      if (!hit.found ||
-          (hit.linkTargetUtf8.empty() && hit.resolvedTargetOverride.empty() &&
-           !hit.isDirectory)) {
+      if (!hit.found || (hit.linkTargetUtf8.empty() &&
+                         hit.resolvedTargetOverride.empty() && !hit.isDirectory)) {
         m_isDir = false;
         m_error = ERROR_SUCCESS;
         m_reroute.resetPassthrough();
@@ -756,7 +752,7 @@ public:
     core::trimTrailingSlashIfNeeded(inputView, deletedTarget);
     core::normalizeSeparators(deletedTarget);
     core::RerouteDecision decision;
-    decision.action      = core::RerouteAction::Rerouted;
+    decision.action = core::RerouteAction::Rerouted;
     decision.realPath.assign(canonicalView);
     decision.targetPath  = std::move(deletedTarget);
     decision.wasRerouted = true;
@@ -811,14 +807,13 @@ public:
 
     core::CreateDispositionPlanner planner(store, deletes, hostFs);
 
-    auto decision =
-        planner.planCreate(lpFileName, canonicalView,
-                           win32ToDispositionKind(dwCreationDisposition),
-                           dwDesiredAccess, virtAttr);
+    auto decision = planner.planCreate(lpFileName, canonicalView,
+                                       win32ToDispositionKind(dwCreationDisposition),
+                                       dwDesiredAccess, virtAttr);
 
-    m_isDir             = decision.isDirectory;
-    m_error             = decision.errorOverride;
-    m_directlyAvailable = decision.directlyAvailable;
+    m_isDir               = decision.isDirectory;
+    m_error               = decision.errorOverride;
+    m_directlyAvailable   = decision.directlyAvailable;
     dwCreationDisposition = dispositionKindToWin32(decision.effectiveDisposition);
 
     if (decision.action == core::RerouteAction::GuaranteedFailure) {

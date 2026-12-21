@@ -46,305 +46,306 @@ namespace usvfs
 namespace
 {
 
-template <std::size_t LongestExtension, std::size_t ExtensionsCount>
-bool extensionMatchesCI(
-    std::string_view name,
-    const std::array<std::string_view, ExtensionsCount>& extensionsLC,
-    const std::array<std::string_view, ExtensionsCount>& extensionsUC)
-{
-  constexpr std::size_t longestExtensionWithDot = LongestExtension + 1;
+  template <std::size_t LongestExtension, std::size_t ExtensionsCount>
+  bool
+  extensionMatchesCI(std::string_view name,
+                     const std::array<std::string_view, ExtensionsCount>& extensionsLC,
+                     const std::array<std::string_view, ExtensionsCount>& extensionsUC)
+  {
+    constexpr std::size_t longestExtensionWithDot = LongestExtension + 1;
 
-  if (name.size() < longestExtensionWithDot) {
-    return false;
-  }
-
-  for (std::size_t i = 0; i < ExtensionsCount; ++i) {
-    const std::size_t extensionLength        = extensionsLC[i].size();
-    const std::size_t extensionLengthWithDot = extensionLength + 1;
-
-    if (name.size() < extensionLengthWithDot) {
-      continue;
-    }
-
-    if (name[name.size() - extensionLengthWithDot] != '.') {
-      continue;
-    }
-
-    const auto* p = name.data() + name.size() - extensionLength;
-    bool found    = true;
-    for (std::size_t c = 0; c < extensionLength; ++c) {
-      if (*p != extensionsLC[i][c] && *p != extensionsUC[i][c]) {
-        found = false;
-        break;
-      }
-      ++p;
-    }
-
-    if (found) {
-      return true;
-    }
-  }
-
-  return false;
-}
-
-inline char asciiLowerChar(char ch) noexcept
-{
-  return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch + ('a' - 'A')) : ch;
-}
-
-inline bool asciiIEquals(std::string_view a, std::string_view b) noexcept
-{
-  if (a.size() != b.size()) {
-    return false;
-  }
-  for (size_t i = 0; i < a.size(); ++i) {
-    if (asciiLowerChar(a[i]) != asciiLowerChar(b[i])) {
+    if (name.size() < longestExtensionWithDot) {
       return false;
     }
-  }
-  return true;
-}
 
-inline bool asciiIEndsWith(std::string_view str, std::string_view suffix) noexcept
-{
-  if (suffix.size() > str.size()) {
+    for (std::size_t i = 0; i < ExtensionsCount; ++i) {
+      const std::size_t extensionLength        = extensionsLC[i].size();
+      const std::size_t extensionLengthWithDot = extensionLength + 1;
+
+      if (name.size() < extensionLengthWithDot) {
+        continue;
+      }
+
+      if (name[name.size() - extensionLengthWithDot] != '.') {
+        continue;
+      }
+
+      const auto* p = name.data() + name.size() - extensionLength;
+      bool found    = true;
+      for (std::size_t c = 0; c < extensionLength; ++c) {
+        if (*p != extensionsLC[i][c] && *p != extensionsUC[i][c]) {
+          found = false;
+          break;
+        }
+        ++p;
+      }
+
+      if (found) {
+        return true;
+      }
+    }
+
     return false;
   }
-  return asciiIEquals(str.substr(str.size() - suffix.size()), suffix);
-}
 
-bool fileNameInSkipSuffixes(std::string_view fileNameUtf8,
-                            const std::vector<std::string>& skipFileSuffixes)
-{
-  for (const auto& skipFileSuffix : skipFileSuffixes) {
-    if (asciiIEndsWith(fileNameUtf8, skipFileSuffix)) {
-      spdlog::get("usvfs")->debug(
-          "file '{}' should be skipped, matches file suffix '{}'", fileNameUtf8,
-          skipFileSuffix);
-      return true;
+  inline char asciiLowerChar(char ch) noexcept
+  {
+    return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch + ('a' - 'A')) : ch;
+  }
+
+  inline bool asciiIEquals(std::string_view a, std::string_view b) noexcept
+  {
+    if (a.size() != b.size()) {
+      return false;
     }
-  }
-  return false;
-}
-
-bool fileNameInSkipDirectories(std::string_view directoryNameUtf8,
-                               const std::vector<std::string>& skipDirectories)
-{
-  for (const auto& skipDir : skipDirectories) {
-    if (asciiIEquals(directoryNameUtf8, skipDir)) {
-      spdlog::get("usvfs")->debug("directory '{}' should be skipped",
-                                  directoryNameUtf8);
-      return true;
+    for (size_t i = 0; i < a.size(); ++i) {
+      if (asciiLowerChar(a[i]) != asciiLowerChar(b[i])) {
+        return false;
+      }
     }
-  }
-  return false;
-}
-
-ush::TreeFlags convertRedirectionFlags(unsigned int flags)
-{
-  ush::TreeFlags result = 0;
-  if (flags & LINKFLAG_CREATETARGET) {
-    result |= ush::FLAG_CREATETARGET;
-  }
-  return result;
-}
-
-struct SubdirTask
-{
-  std::wstring sourceW;
-  std::wstring destinationW;
-  std::string sourceU8WithSlash;
-  std::string destU8WithSlash;
-};
-
-struct PendingChildInsert
-{
-  std::string leafName;
-  bool useDirPrefix{true};
-  std::string explicitTarget;
-  ush::TreeFlags itemFlags{0};
-  bool itemOverwrite{true};
-};
-
-bool linkDirectoryRecursive(HookContext& context, const std::wstring& sourceW,
-                            const std::wstring& destinationW,
-                            const std::string& sourceU8WithSlash,
-                            const std::string& destU8WithSlash, unsigned int flags,
-                            const std::vector<std::string>& skipDirectories,
-                            const std::vector<std::string>& skipFileSuffixes,
-                            std::vector<uint8_t>& scratchBuf,
-                            std::vector<winapi::ex::wide::FileResult>& dirResults)
-{
-  auto& redirTable = context.redirectionTable();
-  const auto dirFlags =
-      static_cast<ush::TreeFlags>(ush::FLAG_DIRECTORY | convertRedirectionFlags(flags));
-  const bool overwrite = (flags & LINKFLAG_CREATETARGET) != 0;
-  const std::string_view destView(
-      destU8WithSlash.data(),
-      destU8WithSlash.empty() ? 0 : destU8WithSlash.size() - 1);
-
-  std::wstring queryPath = sourceW;
-  if (queryPath.length() >= MAX_PATH && !ush::startswith(queryPath.c_str(), LR"(\\?\)")) {
-    queryPath = LR"(\\?\)" + queryPath;
+    return true;
   }
 
-  // Perform directory I/O BEFORE taking any SharedWriteLock so writers never
-  // block other processes on filesystem latency.
-  dirResults.clear();
-  winapi::ex::wide::quickFindFiles(queryPath.c_str(), L"*", scratchBuf, dirResults);
-
-  std::vector<SubdirTask> subdirs;
-  std::vector<PendingChildInsert> pendingInserts;
-  std::vector<std::string> inverseLeaves;
-  bool hasPrefixUser = false;
-  core::Utf8PathBuffer utf8Buf;
-
-  for (const winapi::ex::wide::FileResult& file : dirResults) {
-    if (file.attributes & FILE_ATTRIBUTE_DIRECTORY) {
-      if (file.fileName == L"." || file.fileName == L"..") {
-        continue;
-      }
-
-      const std::string_view nameView = utf8Buf.assign(file.fileName);
-      if (fileNameInSkipDirectories(nameView, skipDirectories)) {
-        if (flags & LINKFLAG_FAILIFSKIPPED) {
-          spdlog::get("usvfs")->debug(
-              "directory '{}' skipped, failing as defined by link flags", nameView);
-          return false;
-        }
-        continue;
-      }
-
-      const std::wstring childSourceW = sourceW + L"\\" + file.fileName;
-      const std::wstring childDestW   = destinationW + L"\\" + file.fileName;
-
-      if ((flags & LINKFLAG_FAILIFEXISTS) &&
-          winapi::ex::wide::fileExists(childDestW.c_str())) {
-        continue;
-      }
-
-      std::string nameU8(nameView);
-      std::string childSourceU8 = sourceU8WithSlash + nameU8 + "\\";
-      std::string childDestU8   = destU8WithSlash + nameU8 + "\\";
-
-      PendingChildInsert ins;
-      ins.leafName       = nameU8;
-      ins.useDirPrefix   = false;
-      ins.explicitTarget = childSourceU8;
-      ins.itemFlags      = dirFlags;
-      ins.itemOverwrite  = overwrite;
-      pendingInserts.push_back(std::move(ins));
-
-      subdirs.push_back({childSourceW, childDestW, std::move(childSourceU8),
-                         std::move(childDestU8)});
-    } else {
-      const std::string_view nameView = utf8Buf.assign(file.fileName);
-      if (fileNameInSkipSuffixes(nameView, skipFileSuffixes)) {
-        if (flags & LINKFLAG_FAILIFSKIPPED) {
-          spdlog::get("usvfs")->debug(
-              "file '{}' skipped, failing as defined by link flags", nameView);
-          return false;
-        }
-        continue;
-      }
-
-      std::string nameU8(nameView);
-      if (VirtualLinker::shouldAddToInverseTree(nameU8)) {
-        inverseLeaves.push_back(nameU8);
-      }
-
-      PendingChildInsert ins;
-      ins.leafName      = std::move(nameU8);
-      ins.useDirPrefix  = true;
-      ins.itemFlags     = 0;
-      ins.itemOverwrite = true;
-      hasPrefixUser     = true;
-      pendingInserts.push_back(std::move(ins));
+  inline bool asciiIEndsWith(std::string_view str, std::string_view suffix) noexcept
+  {
+    if (suffix.size() > str.size()) {
+      return false;
     }
+    return asciiIEquals(str.substr(str.size() - suffix.size()), suffix);
   }
 
-  // Release dirResults contents before recursing (capacity stays allocated).
-  dirResults.clear();
-
-  // Intern the directory prefix and insert all child entries under ONE
-  // SharedWriteLock acquisition per directory (cuts kernel mutex ops in half).
-  // Never holds a NodePtrT across writeLock() or grow(), eliminating any
-  // possibility of use-after-unmap if another process grows SHM concurrently.
-  if (!pendingInserts.empty()) {
-    size_t insertIdx = 0;
-
-    while (insertIdx < pendingInserts.size()) {
-      bool needGrow      = false;
-      bool needCreateDir = false;
-
-      {
-        auto writeLock           = redirTable.writeLock();
-        const uint64_t lockedGen = redirTable.generation();
-        RedirectionTree* dirRaw =
-            const_cast<RedirectionTree*>(std::as_const(redirTable)->findNodeRaw(destView));
-        if (dirRaw == nullptr) {
-          needCreateDir = true;
-        } else {
-          try {
-            const uint32_t dirPrefixId =
-                hasPrefixUser
-                    ? redirTable.internPrefixLocked(writeLock, sourceU8WithSlash)
-                    : RedirectionTreeContainer::kNoPrefix;
-            for (; insertIdx < pendingInserts.size(); ++insertIdx) {
-              const PendingChildInsert& ins = pendingInserts[insertIdx];
-              const RedirectionDataLocal data =
-                  ins.useDirPrefix ? RedirectionDataLocal::fromPrefix(dirPrefixId)
-                                   : RedirectionDataLocal(ins.explicitTarget);
-              redirTable.tryAddChildLocked(writeLock, dirRaw, lockedGen, ins.leafName,
-                                           data, ins.itemFlags, ins.itemOverwrite);
-            }
-          } catch (const bip::bad_alloc&) {
-            needGrow = true;
-          }
-        }
+  bool fileNameInSkipSuffixes(std::string_view fileNameUtf8,
+                              const std::vector<std::string>& skipFileSuffixes)
+  {
+    for (const auto& skipFileSuffix : skipFileSuffixes) {
+      if (asciiIEndsWith(fileNameUtf8, skipFileSuffix)) {
+        spdlog::get("usvfs")->debug(
+            "file '{}' should be skipped, matches file suffix '{}'", fileNameUtf8,
+            skipFileSuffix);
+        return true;
       }
+    }
+    return false;
+  }
 
-      if (needCreateDir) {
-        RedirectionTree::NodePtrT created = redirTable.addDirectory(
-            destU8WithSlash, RedirectionDataLocal(sourceU8WithSlash), dirFlags,
-            overwrite);
-        const bool ok = (created.get() != nullptr);
-        created.reset();
-        if (!ok) {
-          redirTable.ensureUpToDate();
-          bool existsNow = false;
-          redirTable.withReadLock([&]() {
-            existsNow = (std::as_const(redirTable)->findNodeRaw(destView) != nullptr);
-          });
-          if (!existsNow) {
+  bool fileNameInSkipDirectories(std::string_view directoryNameUtf8,
+                                 const std::vector<std::string>& skipDirectories)
+  {
+    for (const auto& skipDir : skipDirectories) {
+      if (asciiIEquals(directoryNameUtf8, skipDir)) {
+        spdlog::get("usvfs")->debug("directory '{}' should be skipped",
+                                    directoryNameUtf8);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  ush::TreeFlags convertRedirectionFlags(unsigned int flags)
+  {
+    ush::TreeFlags result = 0;
+    if (flags & LINKFLAG_CREATETARGET) {
+      result |= ush::FLAG_CREATETARGET;
+    }
+    return result;
+  }
+
+  struct SubdirTask
+  {
+    std::wstring sourceW;
+    std::wstring destinationW;
+    std::string sourceU8WithSlash;
+    std::string destU8WithSlash;
+  };
+
+  struct PendingChildInsert
+  {
+    std::string leafName;
+    bool useDirPrefix{true};
+    std::string explicitTarget;
+    ush::TreeFlags itemFlags{0};
+    bool itemOverwrite{true};
+  };
+
+  bool linkDirectoryRecursive(HookContext& context, const std::wstring& sourceW,
+                              const std::wstring& destinationW,
+                              const std::string& sourceU8WithSlash,
+                              const std::string& destU8WithSlash, unsigned int flags,
+                              const std::vector<std::string>& skipDirectories,
+                              const std::vector<std::string>& skipFileSuffixes,
+                              std::vector<uint8_t>& scratchBuf,
+                              std::vector<winapi::ex::wide::FileResult>& dirResults)
+  {
+    auto& redirTable     = context.redirectionTable();
+    const auto dirFlags  = static_cast<ush::TreeFlags>(ush::FLAG_DIRECTORY |
+                                                       convertRedirectionFlags(flags));
+    const bool overwrite = (flags & LINKFLAG_CREATETARGET) != 0;
+    const std::string_view destView(
+        destU8WithSlash.data(),
+        destU8WithSlash.empty() ? 0 : destU8WithSlash.size() - 1);
+
+    std::wstring queryPath = sourceW;
+    if (queryPath.length() >= MAX_PATH &&
+        !ush::startswith(queryPath.c_str(), LR"(\\?\)")) {
+      queryPath = LR"(\\?\)" + queryPath;
+    }
+
+    // Perform directory I/O BEFORE taking any SharedWriteLock so writers never
+    // block other processes on filesystem latency.
+    dirResults.clear();
+    winapi::ex::wide::quickFindFiles(queryPath.c_str(), L"*", scratchBuf, dirResults);
+
+    std::vector<SubdirTask> subdirs;
+    std::vector<PendingChildInsert> pendingInserts;
+    std::vector<std::string> inverseLeaves;
+    bool hasPrefixUser = false;
+    core::Utf8PathBuffer utf8Buf;
+
+    for (const winapi::ex::wide::FileResult& file : dirResults) {
+      if (file.attributes & FILE_ATTRIBUTE_DIRECTORY) {
+        if (file.fileName == L"." || file.fileName == L"..") {
+          continue;
+        }
+
+        const std::string_view nameView = utf8Buf.assign(file.fileName);
+        if (fileNameInSkipDirectories(nameView, skipDirectories)) {
+          if (flags & LINKFLAG_FAILIFSKIPPED) {
+            spdlog::get("usvfs")->debug(
+                "directory '{}' skipped, failing as defined by link flags", nameView);
             return false;
           }
+          continue;
         }
-      } else if (needGrow) {
-        redirTable.grow();
+
+        const std::wstring childSourceW = sourceW + L"\\" + file.fileName;
+        const std::wstring childDestW   = destinationW + L"\\" + file.fileName;
+
+        if ((flags & LINKFLAG_FAILIFEXISTS) &&
+            winapi::ex::wide::fileExists(childDestW.c_str())) {
+          continue;
+        }
+
+        std::string nameU8(nameView);
+        std::string childSourceU8 = sourceU8WithSlash + nameU8 + "\\";
+        std::string childDestU8   = destU8WithSlash + nameU8 + "\\";
+
+        PendingChildInsert ins;
+        ins.leafName       = nameU8;
+        ins.useDirPrefix   = false;
+        ins.explicitTarget = childSourceU8;
+        ins.itemFlags      = dirFlags;
+        ins.itemOverwrite  = overwrite;
+        pendingInserts.push_back(std::move(ins));
+
+        subdirs.push_back({childSourceW, childDestW, std::move(childSourceU8),
+                           std::move(childDestU8)});
+      } else {
+        const std::string_view nameView = utf8Buf.assign(file.fileName);
+        if (fileNameInSkipSuffixes(nameView, skipFileSuffixes)) {
+          if (flags & LINKFLAG_FAILIFSKIPPED) {
+            spdlog::get("usvfs")->debug(
+                "file '{}' skipped, failing as defined by link flags", nameView);
+            return false;
+          }
+          continue;
+        }
+
+        std::string nameU8(nameView);
+        if (VirtualLinker::shouldAddToInverseTree(nameU8)) {
+          inverseLeaves.push_back(nameU8);
+        }
+
+        PendingChildInsert ins;
+        ins.leafName      = std::move(nameU8);
+        ins.useDirPrefix  = true;
+        ins.itemFlags     = 0;
+        ins.itemOverwrite = true;
+        hasPrefixUser     = true;
+        pendingInserts.push_back(std::move(ins));
       }
     }
-  }
 
-  // Insert inverse-tree entries outside redirTable's SharedWriteLock.
-  for (const std::string& leafU8 : inverseLeaves) {
-    context.inverseTable().addFile(bfs::path(sourceW) / leafU8,
-                                   RedirectionDataLocal(destU8WithSlash + leafU8), 0,
-                                   true);
-  }
+    // Release dirResults contents before recursing (capacity stays allocated).
+    dirResults.clear();
 
-  for (const SubdirTask& sub : subdirs) {
-    if (!linkDirectoryRecursive(context, sub.sourceW, sub.destinationW,
-                                sub.sourceU8WithSlash, sub.destU8WithSlash, flags,
-                                skipDirectories, skipFileSuffixes, scratchBuf,
-                                dirResults)) {
-      return false;
+    // Intern the directory prefix and insert all child entries under ONE
+    // SharedWriteLock acquisition per directory (cuts kernel mutex ops in half).
+    // Never holds a NodePtrT across writeLock() or grow(), eliminating any
+    // possibility of use-after-unmap if another process grows SHM concurrently.
+    if (!pendingInserts.empty()) {
+      size_t insertIdx = 0;
+
+      while (insertIdx < pendingInserts.size()) {
+        bool needGrow      = false;
+        bool needCreateDir = false;
+
+        {
+          auto writeLock           = redirTable.writeLock();
+          const uint64_t lockedGen = redirTable.generation();
+          RedirectionTree* dirRaw  = const_cast<RedirectionTree*>(
+              std::as_const(redirTable)->findNodeRaw(destView));
+          if (dirRaw == nullptr) {
+            needCreateDir = true;
+          } else {
+            try {
+              const uint32_t dirPrefixId =
+                  hasPrefixUser
+                      ? redirTable.internPrefixLocked(writeLock, sourceU8WithSlash)
+                      : RedirectionTreeContainer::kNoPrefix;
+              for (; insertIdx < pendingInserts.size(); ++insertIdx) {
+                const PendingChildInsert& ins = pendingInserts[insertIdx];
+                const RedirectionDataLocal data =
+                    ins.useDirPrefix ? RedirectionDataLocal::fromPrefix(dirPrefixId)
+                                     : RedirectionDataLocal(ins.explicitTarget);
+                redirTable.tryAddChildLocked(writeLock, dirRaw, lockedGen, ins.leafName,
+                                             data, ins.itemFlags, ins.itemOverwrite);
+              }
+            } catch (const bip::bad_alloc&) {
+              needGrow = true;
+            }
+          }
+        }
+
+        if (needCreateDir) {
+          RedirectionTree::NodePtrT created = redirTable.addDirectory(
+              destU8WithSlash, RedirectionDataLocal(sourceU8WithSlash), dirFlags,
+              overwrite);
+          const bool ok = (created.get() != nullptr);
+          created.reset();
+          if (!ok) {
+            redirTable.ensureUpToDate();
+            bool existsNow = false;
+            redirTable.withReadLock([&]() {
+              existsNow = (std::as_const(redirTable)->findNodeRaw(destView) != nullptr);
+            });
+            if (!existsNow) {
+              return false;
+            }
+          }
+        } else if (needGrow) {
+          redirTable.grow();
+        }
+      }
     }
-  }
 
-  return true;
-}
+    // Insert inverse-tree entries outside redirTable's SharedWriteLock.
+    for (const std::string& leafU8 : inverseLeaves) {
+      context.inverseTable().addFile(bfs::path(sourceW) / leafU8,
+                                     RedirectionDataLocal(destU8WithSlash + leafU8), 0,
+                                     true);
+    }
+
+    for (const SubdirTask& sub : subdirs) {
+      if (!linkDirectoryRecursive(context, sub.sourceW, sub.destinationW,
+                                  sub.sourceU8WithSlash, sub.destU8WithSlash, flags,
+                                  skipDirectories, skipFileSuffixes, scratchBuf,
+                                  dirResults)) {
+        return false;
+      }
+    }
+
+    return true;
+  }
 
 }  // namespace
 
@@ -390,9 +391,8 @@ bool VirtualLinker::assertPathExists(RedirectionTreeContainer& table, LPCWSTR pa
     } else {
       if (is_directory(targetPath) || is_symlink(targetPath) ||
           status(targetPath).type() == bfs::file_type::reparse_file) {
-        RedirectionTree::NodePtrT newNode =
-            table.addDirectory(currentPath / *iter, targetPath.string().c_str(),
-                               ush::FLAG_DUMMY, false);
+        RedirectionTree::NodePtrT newNode = table.addDirectory(
+            currentPath / *iter, targetPath.string().c_str(), ush::FLAG_DUMMY, false);
         if (!newNode) {
           const fs::path nodePath = currentPath / *iter;
           table.ensureUpToDate();
@@ -433,9 +433,9 @@ BOOL VirtualLinker::linkFile(HookContext& context, LPCWSTR source, LPCWSTR desti
       return (flags & LINKFLAG_FAILIFSKIPPED) ? FALSE : TRUE;
     }
 
-    auto res = context.redirectionTable().addFile(
-        bfs::path(destination), RedirectionDataLocal(sourceU8), 0,
-        !(flags & LINKFLAG_FAILIFEXISTS));
+    auto res = context.redirectionTable().addFile(bfs::path(destination),
+                                                  RedirectionDataLocal(sourceU8), 0,
+                                                  !(flags & LINKFLAG_FAILIFEXISTS));
 
     if (shouldAddToInverseTree(sourceU8)) {
       const std::string destinationU8 =
@@ -483,8 +483,8 @@ BOOL VirtualLinker::linkDirectoryStatic(HookContext& context, LPCWSTR source,
         destU8WithSlash.data(),
         destU8WithSlash.empty() ? 0 : destU8WithSlash.size() - 1);
 
-    const auto dirFlags =
-        static_cast<ush::TreeFlags>(ush::FLAG_DIRECTORY | convertRedirectionFlags(flags));
+    const auto dirFlags  = static_cast<ush::TreeFlags>(ush::FLAG_DIRECTORY |
+                                                       convertRedirectionFlags(flags));
     const bool overwrite = (flags & LINKFLAG_CREATETARGET) != 0;
 
     RedirectionTree::NodePtrT rootDirNode = context.redirectionTable().addDirectory(

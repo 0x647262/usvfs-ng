@@ -109,10 +109,7 @@ public:
   bool empty() const noexcept { return m_EntryCount == 0; }
   FILE_INFORMATION_CLASS infoClass() const noexcept { return m_InfoClass; }
 
-  static constexpr size_t alignUp8(size_t n) noexcept
-  {
-    return (n + 7u) & ~size_t{7u};
-  }
+  static constexpr size_t alignUp8(size_t n) noexcept { return (n + 7u) & ~size_t{7u}; }
 
 private:
   uint8_t* m_Buffer;
@@ -141,9 +138,9 @@ struct PreSplitDirectoryEntry
 };
 
 using DirectoryQueryFn = std::function<NTSTATUS(
-    HANDLE dirHandle, PVOID buffer, ULONG bufferSize,
-    FILE_INFORMATION_CLASS infoClass, BOOLEAN returnSingleEntry,
-    PUNICODE_STRING fileName, BOOLEAN restartScan, ULONG_PTR& bytesReturned)>;
+    HANDLE dirHandle, PVOID buffer, ULONG bufferSize, FILE_INFORMATION_CLASS infoClass,
+    BOOLEAN returnSingleEntry, PUNICODE_STRING fileName, BOOLEAN restartScan,
+    ULONG_PTR& bytesReturned)>;
 
 using DirectoryOpenFn  = std::function<HANDLE(const std::wstring& dirPath)>;
 using DirectoryCloseFn = std::function<void(HANDLE dirHandle)>;
@@ -249,10 +246,9 @@ public:
   {
     const size_t remaining =
         m_NextIndex < m_Entries.size() ? m_Entries.size() - m_NextIndex : 0;
-    const size_t pending =
-        m_PendingCursor < m_PendingSlices.size()
-            ? m_PendingSlices.size() - m_PendingCursor
-            : 0;
+    const size_t pending = m_PendingCursor < m_PendingSlices.size()
+                               ? m_PendingSlices.size() - m_PendingCursor
+                               : 0;
     return remaining + pending;
   }
 
@@ -291,7 +287,7 @@ private:
     uint32_t parentGroupId{0};
     std::wstring realLeaf;
     std::wstring realLeafNormKey;
-    std::wstring virtualName;       // Empty when identical to realLeaf (skips replaceName!)
+    std::wstring virtualName;  // Empty when identical to realLeaf (skips replaceName!)
     std::wstring effectiveNormKey;  // Empty when same as realLeafNormKey!
   };
 

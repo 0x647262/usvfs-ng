@@ -76,11 +76,11 @@ public:
     const std::wstring toZZ   = makeDoubleNull(to);
 
     SHFILEOPSTRUCTW sf{};
-    sf.wFunc  = FO_MOVE;
-    sf.hwnd   = nullptr;
-    sf.fFlags = FOF_NOCONFIRMATION | FOF_NOCONFIRMMKDIR | FOF_NOERRORUI;
-    sf.pFrom  = fromZZ.c_str();
-    sf.pTo    = toZZ.c_str();
+    sf.wFunc        = FO_MOVE;
+    sf.hwnd         = nullptr;
+    sf.fFlags       = FOF_NOCONFIRMATION | FOF_NOCONFIRMMKDIR | FOF_NOERRORUI;
+    sf.pFrom        = fromZZ.c_str();
+    sf.pTo          = toZZ.c_str();
     const int shRes = ::SHFileOperationW(&sf);
     switch (shRes) {
     case 0x78:
@@ -104,9 +104,9 @@ public:
   // Always sets MOVEFILE_COPY_ALLOWED when VFS rerouting crosses drives
   // (fixing the missing flag bug in the old hook_MoveFileExW).
   template <typename ExecuteMoveFn>
-  static BOOL moveFile(LPCWSTR lpExistingFileName, LPCWSTR lpNewFileName,
-                       DWORD dwFlags, HookCallContext& callContext,
-                       const char* hookName, ExecuteMoveFn&& executeMove)
+  static BOOL moveFile(LPCWSTR lpExistingFileName, LPCWSTR lpNewFileName, DWORD dwFlags,
+                       HookCallContext& callContext, const char* hookName,
+                       ExecuteMoveFn&& executeMove)
   {
     RerouteW readReroute;
     CreateRerouter writeReroute;

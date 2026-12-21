@@ -135,13 +135,12 @@ TEST(UsvfsStressTest, SixteenThreadReadWriteEnumStorm)
     ASSERT_TRUE(usvfsVirtualLinkDirectoryStatic(modDir.c_str(), mountDir.c_str(),
                                                 LINKFLAG_RECURSIVE));
   }
-  ASSERT_TRUE(usvfsVirtualLinkDirectoryStatic(
-      overwriteDir.c_str(), mountDir.c_str(),
-      LINKFLAG_RECURSIVE | LINKFLAG_CREATETARGET));
+  ASSERT_TRUE(
+      usvfsVirtualLinkDirectoryStatic(overwriteDir.c_str(), mountDir.c_str(),
+                                      LINKFLAG_RECURSIVE | LINKFLAG_CREATETARGET));
 
   const std::wstring worker = workerExePath();
-  std::wstring cmd =
-      L"\"" + worker + L"\" --mode=storm --mount=" + mountDir.wstring();
+  std::wstring cmd = L"\"" + worker + L"\" --mode=storm --mount=" + mountDir.wstring();
   STARTUPINFOW si{};
   si.cb = sizeof(si);
   PROCESS_INFORMATION pi{};
@@ -194,9 +193,8 @@ TEST(UsvfsStressTest, ConcurrentMultiProcessSHMGrowth)
 
   const std::wstring worker = workerExePath();
   std::wstring cmd = L"\"" + worker + L"\" --mode=shm_grow_reader --shm=" +
-                     std::wstring(shmName.begin(), shmName.end()) +
-                     L" --ready-event=" + readyEventName +
-                     L" --stop-event=" + stopEventName;
+                     std::wstring(shmName.begin(), shmName.end()) + L" --ready-event=" +
+                     readyEventName + L" --stop-event=" + stopEventName;
   STARTUPINFOW si{};
   si.cb = sizeof(si);
   PROCESS_INFORMATION pi{};

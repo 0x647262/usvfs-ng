@@ -34,13 +34,13 @@ namespace usvfs
 namespace
 {
 
-constexpr DWORD kCppExceptionCode = 0xe06d7363;
+  constexpr DWORD kCppExceptionCode = 0xe06d7363;
 
-using FuncMiniDumpWriteDump =
-    BOOL(WINAPI*)(HANDLE process, DWORD pid, HANDLE file, MINIDUMP_TYPE dumpType,
-                  const PMINIDUMP_EXCEPTION_INFORMATION exceptionParam,
-                  const PMINIDUMP_USER_STREAM_INFORMATION userStreamParam,
-                  const PMINIDUMP_CALLBACK_INFORMATION callbackParam);
+  using FuncMiniDumpWriteDump =
+      BOOL(WINAPI*)(HANDLE process, DWORD pid, HANDLE file, MINIDUMP_TYPE dumpType,
+                    const PMINIDUMP_EXCEPTION_INFORMATION exceptionParam,
+                    const PMINIDUMP_USER_STREAM_INFORMATION userStreamParam,
+                    const PMINIDUMP_CALLBACK_INFORMATION callbackParam);
 
 }  // namespace
 
@@ -167,9 +167,9 @@ int CrashDumpHandler::createMiniDumpImpl(PEXCEPTION_POINTERS exceptionPtrs,
   exceptionInfo.ExceptionPointers = exceptionPtrs;
   exceptionInfo.ClientPointers    = FALSE;
 
-  const BOOL success = funcDump(::GetCurrentProcess(), ::GetCurrentProcessId(),
-                                dumpFile, static_cast<MINIDUMP_TYPE>(dumpType),
-                                &exceptionInfo, nullptr, nullptr);
+  const BOOL success =
+      funcDump(::GetCurrentProcess(), ::GetCurrentProcessId(), dumpFile,
+               static_cast<MINIDUMP_TYPE>(dumpType), &exceptionInfo, nullptr, nullptr);
 
   ::CloseHandle(dumpFile);
   return success ? 0 : 7;
@@ -209,8 +209,8 @@ bool CrashDumpHandler::exceptionInModule(HMODULE module,
   return range.first <= exceptionAddress && exceptionAddress < range.second;
 }
 
-LONG WINAPI CrashDumpHandler::vectoredExceptionHandler(
-    PEXCEPTION_POINTERS exceptionPtrs)
+LONG WINAPI
+CrashDumpHandler::vectoredExceptionHandler(PEXCEPTION_POINTERS exceptionPtrs)
 {
   // Do NOT log in the VEH handler: logging can re-fault or deadlock.
   if (exceptionPtrs == nullptr || exceptionPtrs->ExceptionRecord == nullptr) {
@@ -237,7 +237,8 @@ LONG WINAPI CrashDumpHandler::vectoredExceptionHandler(
   }
 
   // Always suspend hooks lock-free even if another thread holds m_Mutex.
-  if (SuspendHooksFn suspendHooks = self.m_SuspendHooks.load(std::memory_order_acquire)) {
+  if (SuspendHooksFn suspendHooks =
+          self.m_SuspendHooks.load(std::memory_order_acquire)) {
     suspendHooks();
   }
 

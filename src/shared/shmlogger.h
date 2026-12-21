@@ -93,11 +93,11 @@ private:
   void repairIfCorruptLocked() noexcept;
   DWORD lockMutex(DWORD timeoutMs) noexcept;
 
-  HANDLE m_Mapping   = nullptr;
-  HANDLE m_Mutex     = nullptr;
-  HANDLE m_Semaphore = nullptr;
+  HANDLE m_Mapping         = nullptr;
+  HANDLE m_Mutex           = nullptr;
+  HANDLE m_Semaphore       = nullptr;
   ShmLogRingBuffer* m_Ring = nullptr;
-  bool m_IsOwner     = false;
+  bool m_IsOwner           = false;
 };
 
 }  // namespace usvfs::detail

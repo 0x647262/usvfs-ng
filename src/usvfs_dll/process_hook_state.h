@@ -25,84 +25,83 @@ namespace usvfs
 
 namespace detail
 {
-class SrwSharedLock
-{
-public:
-  explicit SrwSharedLock(SRWLOCK& lock) noexcept : m_Lock(lock)
+  class SrwSharedLock
   {
-    ::AcquireSRWLockShared(&m_Lock);
-  }
-  ~SrwSharedLock() noexcept { ::ReleaseSRWLockShared(&m_Lock); }
-  SrwSharedLock(const SrwSharedLock&)            = delete;
-  SrwSharedLock& operator=(const SrwSharedLock&) = delete;
-
-private:
-  SRWLOCK& m_Lock;
-};
-
-class SrwUniqueLock
-{
-public:
-  explicit SrwUniqueLock(SRWLOCK& lock) noexcept : m_Lock(lock)
-  {
-    ::AcquireSRWLockExclusive(&m_Lock);
-  }
-  ~SrwUniqueLock() noexcept { ::ReleaseSRWLockExclusive(&m_Lock); }
-  SrwUniqueLock(const SrwUniqueLock&)            = delete;
-  SrwUniqueLock& operator=(const SrwUniqueLock&) = delete;
-
-private:
-  SRWLOCK& m_Lock;
-};
-
-// 2 KiB lock-free handle presence bitmap for 4-byte-aligned NT handles < 16384,
-// falling back to an atomic high-handle counter for synthetic/high handles.
-// Mutate ONLY while holding the owning registry/shard exclusive lock.
-class HandlePresenceBitmap
-{
-public:
-  bool test(HANDLE handle) const noexcept
-  {
-    const uintptr_t raw = reinterpret_cast<uintptr_t>(handle);
-    const uintptr_t idx = raw >> 2;
-    if ((raw & 3u) == 0 && idx < kBitmapHandles) {
-      return (m_Bits[idx >> 6].load(std::memory_order_acquire) &
-              (uint64_t{1} << (idx & 63))) != 0;
+  public:
+    explicit SrwSharedLock(SRWLOCK& lock) noexcept : m_Lock(lock)
+    {
+      ::AcquireSRWLockShared(&m_Lock);
     }
-    return m_HighCount.load(std::memory_order_acquire) > 0;
-  }
+    ~SrwSharedLock() noexcept { ::ReleaseSRWLockShared(&m_Lock); }
+    SrwSharedLock(const SrwSharedLock&)            = delete;
+    SrwSharedLock& operator=(const SrwSharedLock&) = delete;
 
-  void markInserted(HANDLE handle) noexcept
+  private:
+    SRWLOCK& m_Lock;
+  };
+
+  class SrwUniqueLock
   {
-    const uintptr_t raw = reinterpret_cast<uintptr_t>(handle);
-    const uintptr_t idx = raw >> 2;
-    if ((raw & 3u) == 0 && idx < kBitmapHandles) {
-      m_Bits[idx >> 6].fetch_or(uint64_t{1} << (idx & 63),
-                                std::memory_order_release);
-    } else {
-      m_HighCount.fetch_add(1, std::memory_order_release);
+  public:
+    explicit SrwUniqueLock(SRWLOCK& lock) noexcept : m_Lock(lock)
+    {
+      ::AcquireSRWLockExclusive(&m_Lock);
     }
-  }
+    ~SrwUniqueLock() noexcept { ::ReleaseSRWLockExclusive(&m_Lock); }
+    SrwUniqueLock(const SrwUniqueLock&)            = delete;
+    SrwUniqueLock& operator=(const SrwUniqueLock&) = delete;
 
-  void markErased(HANDLE handle) noexcept
+  private:
+    SRWLOCK& m_Lock;
+  };
+
+  // 2 KiB lock-free handle presence bitmap for 4-byte-aligned NT handles < 16384,
+  // falling back to an atomic high-handle counter for synthetic/high handles.
+  // Mutate ONLY while holding the owning registry/shard exclusive lock.
+  class HandlePresenceBitmap
   {
-    const uintptr_t raw = reinterpret_cast<uintptr_t>(handle);
-    const uintptr_t idx = raw >> 2;
-    if ((raw & 3u) == 0 && idx < kBitmapHandles) {
-      m_Bits[idx >> 6].fetch_and(~(uint64_t{1} << (idx & 63)),
-                                 std::memory_order_release);
-    } else {
-      m_HighCount.fetch_sub(1, std::memory_order_release);
+  public:
+    bool test(HANDLE handle) const noexcept
+    {
+      const uintptr_t raw = reinterpret_cast<uintptr_t>(handle);
+      const uintptr_t idx = raw >> 2;
+      if ((raw & 3u) == 0 && idx < kBitmapHandles) {
+        return (m_Bits[idx >> 6].load(std::memory_order_acquire) &
+                (uint64_t{1} << (idx & 63))) != 0;
+      }
+      return m_HighCount.load(std::memory_order_acquire) > 0;
     }
-  }
 
-private:
-  static constexpr size_t kBitmapWords   = 256;
-  static constexpr size_t kBitmapHandles = kBitmapWords * 64;  // 16,384
+    void markInserted(HANDLE handle) noexcept
+    {
+      const uintptr_t raw = reinterpret_cast<uintptr_t>(handle);
+      const uintptr_t idx = raw >> 2;
+      if ((raw & 3u) == 0 && idx < kBitmapHandles) {
+        m_Bits[idx >> 6].fetch_or(uint64_t{1} << (idx & 63), std::memory_order_release);
+      } else {
+        m_HighCount.fetch_add(1, std::memory_order_release);
+      }
+    }
 
-  std::atomic<uint64_t> m_Bits[kBitmapWords]{};
-  std::atomic<size_t> m_HighCount{0};
-};
+    void markErased(HANDLE handle) noexcept
+    {
+      const uintptr_t raw = reinterpret_cast<uintptr_t>(handle);
+      const uintptr_t idx = raw >> 2;
+      if ((raw & 3u) == 0 && idx < kBitmapHandles) {
+        m_Bits[idx >> 6].fetch_and(~(uint64_t{1} << (idx & 63)),
+                                   std::memory_order_release);
+      } else {
+        m_HighCount.fetch_sub(1, std::memory_order_release);
+      }
+    }
+
+  private:
+    static constexpr size_t kBitmapWords   = 256;
+    static constexpr size_t kBitmapHandles = kBitmapWords * 64;  // 16,384
+
+    std::atomic<uint64_t> m_Bits[kBitmapWords]{};
+    std::atomic<size_t> m_HighCount{0};
+  };
 }  // namespace detail
 
 class MapTracker
@@ -311,8 +310,7 @@ public:
     return iter->second;
   }
 
-  void insert(HANDLE handle, std::wstring virtualPath,
-              std::wstring redirectedPath = {})
+  void insert(HANDLE handle, std::wstring virtualPath, std::wstring redirectedPath = {})
   {
     detail::SrwUniqueLock lock(m_Lock);
     SearchHandleEntry entry{std::move(virtualPath), std::move(redirectedPath)};
@@ -550,7 +548,8 @@ public:
   {
     std::wstring virt = stripTrailingSlashExceptRoot(virtualPath);
     std::wstring phys = stripTrailingSlashExceptRoot(physicalPath);
-    const bool virtualized = !virt.empty() && !phys.empty() && !asciiIEquals(virt, phys);
+    const bool virtualized =
+        !virt.empty() && !phys.empty() && !asciiIEquals(virt, phys);
     detail::SrwUniqueLock lock(m_Lock);
     if (virtualized) {
       m_VirtualCwd  = std::move(virt);
@@ -603,8 +602,7 @@ public:
       const bool virtEndsWithSlash =
           !outVirtual.empty() &&
           (outVirtual.back() == L'\\' || outVirtual.back() == L'/');
-      const bool tailStartsWithSlash =
-          tail.front() == L'\\' || tail.front() == L'/';
+      const bool tailStartsWithSlash = tail.front() == L'\\' || tail.front() == L'/';
       if (!virtEndsWithSlash && !tailStartsWithSlash) {
         outVirtual.push_back(L'\\');
       } else if (virtEndsWithSlash && tailStartsWithSlash) {

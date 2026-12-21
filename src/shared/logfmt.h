@@ -40,8 +40,8 @@ namespace usvfs::log
 inline bool isLogfmtBareChar(unsigned char ch) noexcept
 {
   return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
-         (ch >= '0' && ch <= '9') || ch == '_' || ch == '.' || ch == '/' ||
-         ch == ':' || ch == '-';
+         (ch >= '0' && ch <= '9') || ch == '_' || ch == '.' || ch == '/' || ch == ':' ||
+         ch == '-';
 }
 
 inline bool isLogfmtKeyChar(unsigned char ch) noexcept
@@ -168,9 +168,8 @@ inline void formatLogfmtTimestamp(std::chrono::system_clock::time_point tp,
 {
   const auto msEpoch =
       std::chrono::duration_cast<std::chrono::milliseconds>(tp.time_since_epoch());
-  const auto secsEpoch =
-      std::chrono::duration_cast<std::chrono::seconds>(msEpoch);
-  int millis = static_cast<int>((msEpoch - secsEpoch).count());
+  const auto secsEpoch = std::chrono::duration_cast<std::chrono::seconds>(msEpoch);
+  int millis           = static_cast<int>((msEpoch - secsEpoch).count());
   if (millis < 0) {
     millis += 1000;
   }
@@ -224,7 +223,8 @@ inline void formatLogfmtLine(const spdlog::details::log_msg& msg,
 /// Copies up to `maxBytes` of a formatted logfmt line into `dst`, cleanly
 /// closing an open double-quoted value without splitting escape sequences
 /// (`\\`, `\"`, `\n`, `\r`, `\t`, `\xHH`) or UTF-8 multibyte codepoints.
-inline size_t truncateLogfmtLine(std::string_view line, size_t maxBytes, char* dst) noexcept
+inline size_t truncateLogfmtLine(std::string_view line, size_t maxBytes,
+                                 char* dst) noexcept
 {
   if (dst == nullptr || maxBytes == 0) {
     return 0;

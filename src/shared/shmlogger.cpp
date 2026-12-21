@@ -134,8 +134,8 @@ void ShmLogChannel::create(const std::string& name)
     throw std::runtime_error("failed to create shm log file mapping");
   }
 
-  m_Ring = static_cast<ShmLogRingBuffer*>(::MapViewOfFile(
-      m_Mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(ShmLogRingBuffer)));
+  m_Ring = static_cast<ShmLogRingBuffer*>(
+      ::MapViewOfFile(m_Mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(ShmLogRingBuffer)));
   if (m_Ring == nullptr) {
     close();
     throw std::runtime_error("failed to map shm log ring buffer");
@@ -181,8 +181,8 @@ void ShmLogChannel::open(const std::string& name)
     throw std::runtime_error("failed to open shm log file mapping");
   }
 
-  m_Ring = static_cast<ShmLogRingBuffer*>(::MapViewOfFile(
-      m_Mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(ShmLogRingBuffer)));
+  m_Ring = static_cast<ShmLogRingBuffer*>(
+      ::MapViewOfFile(m_Mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(ShmLogRingBuffer)));
   if (m_Ring == nullptr) {
     close();
     throw std::runtime_error("failed to map shm log ring buffer");
@@ -281,7 +281,7 @@ bool ShmLogChannel::tryPop(char* buffer, size_t bufferSize) noexcept
   if (h.droppedCount > 0) {
     const uint32_t dropped = h.droppedCount;
     h.droppedCount         = 0;
-    const int n = std::snprintf(
+    const int n            = std::snprintf(
         buffer, bufferSize,
         "level=warn logger=usvfs msg=\"debug messages dropped\" dropped=%u", dropped);
     if (n < 0) {
@@ -529,8 +529,8 @@ void usvfs::sinks::shm_sink::sink_it_(const spdlog::details::log_msg& msg)
       break;
     }
     if (end > start) {
-      usvfs::log::formatLogfmtLine(msg, std::string_view(message).substr(start, end - start),
-                                   formatted);
+      usvfs::log::formatLogfmtLine(
+          msg, std::string_view(message).substr(start, end - start), formatted);
       output(msg.level, formatted);
     }
     start = message.find_first_not_of("\r\n", end);

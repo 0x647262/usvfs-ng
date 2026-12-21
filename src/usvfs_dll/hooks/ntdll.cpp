@@ -18,16 +18,16 @@
 #include <vfs_path_policy.h>
 #include <vfs_resolver.h>
 
-#include <directory_enumerator.h>
 #include "../hook_guard.h"
 #include "../hookcallcontext.h"
 #include "../hookcontext.h"
 #include "../maptracker.h"
 #include "../stringcast_boost.h"
 #include "../vfs_mutation_service.h"
+#include <directory_enumerator.h>
 
-#include <hooks/file_information_utils.h>
 #include "kernel32.h"
+#include <hooks/file_information_utils.h>
 
 namespace usvfs
 {
@@ -48,8 +48,9 @@ NtTerminateProcess_type orig_NtTerminateProcess               = nullptr;
 
 namespace
 {
-inline NTSTATUS callOrigNtQueryFullAttributesFile(
-    POBJECT_ATTRIBUTES ObjectAttributes, PFILE_NETWORK_OPEN_INFORMATION FileInformation)
+inline NTSTATUS
+callOrigNtQueryFullAttributesFile(POBJECT_ATTRIBUTES ObjectAttributes,
+                                  PFILE_NETWORK_OPEN_INFORMATION FileInformation)
 {
   return usvfs::orig_NtQueryFullAttributesFile
              ? usvfs::orig_NtQueryFullAttributesFile(ObjectAttributes, FileInformation)
@@ -92,9 +93,11 @@ inline NTSTATUS callOrigNtQueryDirectoryFileEx(
                                         IoStatusBlock, FileInformation, Length,
                                         FileInformationClass, QueryFlags, FileName);
 }
-inline NTSTATUS callOrigNtQueryObject(
-    HANDLE Handle, OBJECT_INFORMATION_CLASS ObjectInformationClass,
-    PVOID ObjectInformation, ULONG ObjectInformationLength, PULONG ReturnLength)
+inline NTSTATUS callOrigNtQueryObject(HANDLE Handle,
+                                      OBJECT_INFORMATION_CLASS ObjectInformationClass,
+                                      PVOID ObjectInformation,
+                                      ULONG ObjectInformationLength,
+                                      PULONG ReturnLength)
 {
   return usvfs::orig_NtQueryObject
              ? usvfs::orig_NtQueryObject(Handle, ObjectInformationClass,
@@ -103,9 +106,10 @@ inline NTSTATUS callOrigNtQueryObject(
              : ::NtQueryObject(Handle, ObjectInformationClass, ObjectInformation,
                                ObjectInformationLength, ReturnLength);
 }
-inline NTSTATUS callOrigNtQueryInformationFile(
-    HANDLE FileHandle, PIO_STATUS_BLOCK IoStatusBlock, PVOID FileInformation,
-    ULONG Length, FILE_INFORMATION_CLASS FileInformationClass)
+inline NTSTATUS
+callOrigNtQueryInformationFile(HANDLE FileHandle, PIO_STATUS_BLOCK IoStatusBlock,
+                               PVOID FileInformation, ULONG Length,
+                               FILE_INFORMATION_CLASS FileInformationClass)
 {
   return usvfs::orig_NtQueryInformationFile
              ? usvfs::orig_NtQueryInformationFile(FileHandle, IoStatusBlock,
@@ -126,9 +130,10 @@ inline NTSTATUS callOrigNtQueryInformationByName(
                                           FileInformation, Length,
                                           FileInformationClass);
 }
-inline NTSTATUS callOrigNtSetInformationFile(
-    HANDLE FileHandle, PIO_STATUS_BLOCK IoStatusBlock, PVOID FileInformation,
-    ULONG Length, FILE_INFORMATION_CLASS FileInformationClass)
+inline NTSTATUS
+callOrigNtSetInformationFile(HANDLE FileHandle, PIO_STATUS_BLOCK IoStatusBlock,
+                             PVOID FileInformation, ULONG Length,
+                             FILE_INFORMATION_CLASS FileInformationClass)
 {
   return usvfs::orig_NtSetInformationFile
              ? usvfs::orig_NtSetInformationFile(FileHandle, IoStatusBlock,
@@ -407,15 +412,16 @@ void gatherVirtualEntries(const UnicodeString& dirName,
   std::string searchPattern = "*.*";
   if (FileName != nullptr && FileName->Buffer != nullptr && FileName->Length > 0) {
     const size_t wcharCount = FileName->Length / sizeof(WCHAR);
-    searchPattern =
-        ush::string_cast<std::string>(FileName->Buffer, ush::CodePage::UTF8, wcharCount);
+    searchPattern = ush::string_cast<std::string>(FileName->Buffer, ush::CodePage::UTF8,
+                                                  wcharCount);
   }
 
   std::string passthroughU8NoSlash;
   std::string passthroughU8WithSlash;
   if (!passthroughDir.empty()) {
     usvfs::core::Utf8PathBuffer ptUtf8;
-    const std::string_view ptView = trimTrailingSlashUtf8(ptUtf8.assign(passthroughDir));
+    const std::string_view ptView =
+        trimTrailingSlashUtf8(ptUtf8.assign(passthroughDir));
     passthroughU8NoSlash.assign(ptView);
     passthroughU8WithSlash.assign(ptView);
     if (!passthroughU8WithSlash.empty() && passthroughU8WithSlash.back() != '\\' &&
@@ -458,16 +464,16 @@ void gatherVirtualEntries(const UnicodeString& dirName,
                 return;
               }
               const std::string_view pfx = redir.prefixAt(pidx);
-              if (usvfs::shared::utf8CompareCaseInsensitive(pfx,
-                                                            passthroughU8WithSlash) == 0) {
+              if (usvfs::shared::utf8CompareCaseInsensitive(
+                      pfx, passthroughU8WithSlash) == 0) {
                 matchedPrefixId = pidx;
                 return;
               }
             }
 
             if (pidx != lastPrefixId) {
-              lastParentDirW = usvfs::core::utf8ToUtf16(
-                  trimTrailingSlashUtf8(redir.prefixAt(pidx)));
+              lastParentDirW =
+                  usvfs::core::utf8ToUtf16(trimTrailingSlashUtf8(redir.prefixAt(pidx)));
               lastPrefixId = pidx;
             }
             std::wstring leafW = usvfs::core::utf8ToUtf16(vNameView);
@@ -522,10 +528,10 @@ HANDLE openDirectoryViaOrigNtOpenFile(const std::wstring& dirPath)
   oa.Attributes    = OBJ_CASE_INSENSITIVE;
   IO_STATUS_BLOCK iosb{};
   HANDLE dirHandle = INVALID_HANDLE_VALUE;
-  const NTSTATUS st = callOrigNtOpenFile(
-      &dirHandle, FILE_LIST_DIRECTORY | SYNCHRONIZE, &oa, &iosb,
-      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-      FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT);
+  const NTSTATUS st =
+      callOrigNtOpenFile(&dirHandle, FILE_LIST_DIRECTORY | SYNCHRONIZE, &oa, &iosb,
+                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT);
   return (st >= 0 && dirHandle != nullptr) ? dirHandle : INVALID_HANDLE_VALUE;
 }
 
@@ -546,10 +552,9 @@ bool lookupVfsIsDirectory(const usvfs::HookContext::ConstPtr& context,
   const std::string_view utf8 = utf8Buf.assign(dosPath);
   bool isDir                  = false;
   context->redirectionTable().withReadLock([&]() {
-    isDir = false;
-    const usvfs::RedirectionTree* node =
-        context->redirectionTable()->findNodeRaw(utf8);
-    isDir = (node != nullptr && node->isDirectory());
+    isDir                              = false;
+    const usvfs::RedirectionTree* node = context->redirectionTable()->findNodeRaw(utf8);
+    isDir                              = (node != nullptr && node->isDirectory());
   });
   return isDir;
 }
@@ -569,7 +574,7 @@ NTSTATUS queryDirectoryCommon(HANDLE FileHandle, HANDLE Event,
     usvfs::HookContext::ConstPtr context = READ_CONTEXT();
     auto& state                          = context->processState();
     info = state.directorySearches().getOrCreate(FileHandle, RestartScan != FALSE,
-                                                   firstSearch);
+                                                 firstSearch);
   }
 
   std::lock_guard<std::mutex> infoLock(info->mutex);
@@ -591,7 +596,7 @@ NTSTATUS queryDirectoryCommon(HANDLE FileHandle, HANDLE Event,
           [](HANDLE dirHandle, PVOID buffer, ULONG bufferSize,
              FILE_INFORMATION_CLASS infoClass, BOOLEAN returnSingleEntry,
              PUNICODE_STRING fileName, BOOLEAN restartScan, ULONG_PTR& bytesReturned) {
-            IO_STATUS_BLOCK iosb = {};
+            IO_STATUS_BLOCK iosb  = {};
             const NTSTATUS status = callOrigNtQueryDirectoryFile(
                 dirHandle, nullptr, nullptr, nullptr, &iosb, buffer, bufferSize,
                 infoClass, returnSingleEntry, fileName, restartScan);
@@ -628,11 +633,10 @@ NTSTATUS queryDirectoryCommon(HANDLE FileHandle, HANDLE Event,
     }
 
     PUNICODE_STRING effectivePattern =
-        (FileName != nullptr)
-            ? FileName
-            : (info->searchPattern.size() > 0
-                   ? static_cast<PUNICODE_STRING>(info->searchPattern)
-                   : nullptr);
+        (FileName != nullptr) ? FileName
+                              : (info->searchPattern.size() > 0
+                                     ? static_cast<PUNICODE_STRING>(info->searchPattern)
+                                     : nullptr);
     gatherVirtualEntries(searchPath, context->redirectionTable(), effectivePattern,
                          passthroughDir, *info);
 
@@ -650,8 +654,7 @@ NTSTATUS queryDirectoryCommon(HANDLE FileHandle, HANDLE Event,
         for (const auto& d : skipDirsU8) {
           skipDirsW.push_back(usvfs::core::utf8ToUtf16(d));
         }
-        info->enumerator.setSkipFilters(std::move(skipSuffixesW),
-                                        std::move(skipDirsW));
+        info->enumerator.setSkipFilters(std::move(skipSuffixesW), std::move(skipDirsW));
       }
     }
   }
@@ -668,17 +671,15 @@ NTSTATUS queryDirectoryCommon(HANDLE FileHandle, HANDLE Event,
             ? callOrigNtQueryDirectoryFileEx(handle, Event, ApcRoutine, ApcContext,
                                              &iosb, FileInformation, Length,
                                              FileInformationClass, curFlags, FileName)
-            : callOrigNtQueryDirectoryFile(handle, Event, ApcRoutine, ApcContext, &iosb,
-                                           FileInformation, Length,
-                                           FileInformationClass, ReturnSingleEntry,
-                                           FileName, curRestart);
+            : callOrigNtQueryDirectoryFile(
+                  handle, Event, ApcRoutine, ApcContext, &iosb, FileInformation, Length,
+                  FileInformationClass, ReturnSingleEntry, FileName, curRestart);
     curRestart = FALSE;
     curFlags &= ~SL_RESTART_SCAN;
 
     if (subRes == STATUS_SUCCESS && iosb.Information > 0) {
       if (!info->enumerator.hasPendingEntries() &&
-          !info->enumerator.hasShadowedFiles() &&
-          !info->enumerator.hasSkipFilters()) {
+          !info->enumerator.hasShadowedFiles() && !info->enumerator.hasSkipFilters()) {
         IoStatusBlock->Status      = STATUS_SUCCESS;
         IoStatusBlock->Information = iosb.Information;
         return STATUS_SUCCESS;
@@ -729,11 +730,11 @@ NTSTATUS queryDirectoryCommon(HANDLE FileHandle, HANDLE Event,
     if (numVirtualFiles > 0) {
       usvfs::log::CallLogger logger(funcName);
       logger
-          .addParam("path", usvfs::HookContext::tryProcessState()
-                                ? usvfs::HookContext::tryProcessState()
-                                      ->handlePaths()
-                                      .lookup(FileHandle)
-                                : UnicodeString())
+          .addParam("path",
+                    usvfs::HookContext::tryProcessState()
+                        ? usvfs::HookContext::tryProcessState()->handlePaths().lookup(
+                              FileHandle)
+                        : UnicodeString())
           .PARAM(FileInformationClass)
           .PARAM(FileName)
           .PARAM(numVirtualFiles)
@@ -781,8 +782,7 @@ NTSTATUS WINAPI usvfs::hook_NtQueryDirectoryFileEx(
       __MYFUNC__, bypass, [&](HookCallContext&) -> NTSTATUS {
         return queryDirectoryCommon(
             FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock, FileInformation,
-            Length, FileInformationClass,
-            (QueryFlags & SL_RETURN_SINGLE_ENTRY) != 0,
+            Length, FileInformationClass, (QueryFlags & SL_RETURN_SINGLE_ENTRY) != 0,
             (QueryFlags & SL_RESTART_SCAN) != 0, QueryFlags, FileName, true,
             __MYFUNC__);
       });
@@ -852,9 +852,9 @@ DLLEXPORT NTSTATUS WINAPI usvfs::hook_NtQueryObject(
       },
       [&](HookCallContext& callContext) -> NTSTATUS {
         PRE_REALCALL
-        NTSTATUS res = callOrigNtQueryObject(Handle, ObjectInformationClass,
-                                             ObjectInformation, ObjectInformationLength,
-                                             ReturnLength);
+        NTSTATUS res =
+            callOrigNtQueryObject(Handle, ObjectInformationClass, ObjectInformation,
+                                  ObjectInformationLength, ReturnLength);
         POST_REALCALL
 
         if ((res == STATUS_SUCCESS || res == STATUS_BUFFER_OVERFLOW ||
@@ -932,9 +932,8 @@ DLLEXPORT NTSTATUS WINAPI usvfs::hook_NtQueryInformationFile(
   return executeNtHook<MutExHookGroup::FILE_ATTRIBUTES, HookId::NtQueryInformationFile>(
       __MYFUNC__,
       [&]() {
-        return callOrigNtQueryInformationFile(FileHandle, IoStatusBlock,
-                                              FileInformation, Length,
-                                              FileInformationClass);
+        return callOrigNtQueryInformationFile(
+            FileHandle, IoStatusBlock, FileInformation, Length, FileInformationClass);
       },
       [&](HookCallContext& callContext) -> NTSTATUS {
         PRE_REALCALL
@@ -983,7 +982,7 @@ DLLEXPORT NTSTATUS WINAPI usvfs::hook_NtQueryInformationFile(
                   std::memcpy(info->FileName, filenameFixed, copyBytes);
                 }
                 if (IoStatusBlock != nullptr) {
-                  IoStatusBlock->Status      = STATUS_BUFFER_OVERFLOW;
+                  IoStatusBlock->Status = STATUS_BUFFER_OVERFLOW;
                   IoStatusBlock->Information =
                       static_cast<ULONG_PTR>(prefixStructLength + copyBytes);
                 }
@@ -1053,8 +1052,7 @@ inline std::wstring_view ntParentPathOf(std::wstring_view dosPath) noexcept
   if (dosPath.size() >= 2 && dosPath.size() <= 3 && dosPath[1] == L':') {
     return {};
   }
-  while (dosPath.size() > 3 &&
-         (dosPath.back() == L'\\' || dosPath.back() == L'/')) {
+  while (dosPath.size() > 3 && (dosPath.back() == L'\\' || dosPath.back() == L'/')) {
     dosPath.remove_suffix(1);
   }
   const size_t sep = dosPath.find_last_of(L"\\/");
@@ -1146,9 +1144,9 @@ DLLEXPORT NTSTATUS WINAPI usvfs::hook_NtQueryInformationByName(
           AdjustedObjectAttributes newObjectAttributes(redir, ObjectAttributes);
 
           PRE_REALCALL
-          res = callOrigNtQueryInformationByName(
-              newObjectAttributes.get(), IoStatusBlock, FileInformation, Length,
-              FileInformationClass);
+          res = callOrigNtQueryInformationByName(newObjectAttributes.get(),
+                                                 IoStatusBlock, FileInformation, Length,
+                                                 FileInformationClass);
           POST_REALCALL
 
           res = fixObjectPathNotFound(res, readCtx, callContext, inPath, true);
@@ -1225,8 +1223,8 @@ DLLEXPORT NTSTATUS WINAPI usvfs::hook_NtSetInformationFile(
             posixDelete      = (flags & FILE_DISPOSITION_POSIX_SEMANTICS) != 0;
           }
 
-          bool isDir       = false;
-          bool haveIsDir   = false;
+          bool isDir     = false;
+          bool haveIsDir = false;
           if (requestingDelete && posixDelete) {
             haveIsDir = queryHandleIsDirectory(FileHandle, isDir);
           }
@@ -1308,8 +1306,8 @@ DLLEXPORT NTSTATUS WINAPI usvfs::hook_NtSetInformationFile(
         UnicodeString srcNtPath;
         UnicodeString destNtPath;
         {
-          auto readContext       = READ_CONTEXT();
-          srcNtPath              = readContext->processState().handlePaths().lookup(FileHandle);
+          auto readContext = READ_CONTEXT();
+          srcNtPath = readContext->processState().handlePaths().lookup(FileHandle);
           const size_t nameChars = renameInfo->FileNameLength / sizeof(WCHAR);
           std::wstring_view rawName(renameInfo->FileName, nameChars);
 
@@ -1343,8 +1341,7 @@ DLLEXPORT NTSTATUS WINAPI usvfs::hook_NtSetInformationFile(
           }
         }
 
-        const std::wstring destDosPath(
-            usvfs::core::stripNtPrefix(destNtPath.view()));
+        const std::wstring destDosPath(usvfs::core::stripNtPrefix(destNtPath.view()));
         if (destDosPath.empty()) {
           return bypass();
         }
@@ -1361,9 +1358,9 @@ DLLEXPORT NTSTATUS WINAPI usvfs::hook_NtSetInformationFile(
         }
 
         CreateRerouter writeReroute;
-        const bool callOriginal = writeReroute.rerouteNew(
-            READ_CONTEXT(), callContext, destDosPath.c_str(), replaceIfExists,
-            "hook_NtSetInformationFile");
+        const bool callOriginal =
+            writeReroute.rerouteNew(READ_CONTEXT(), callContext, destDosPath.c_str(),
+                                    replaceIfExists, "hook_NtSetInformationFile");
         if (!callOriginal) {
           const DWORD err = callContext.lastError();
           const NTSTATUS failStatus =
@@ -1387,8 +1384,8 @@ DLLEXPORT NTSTATUS WINAPI usvfs::hook_NtSetInformationFile(
           const size_t newNameBytes = reroutedNtPath.size() * sizeof(WCHAR);
           rewrittenBuf.resize(kRenameHeaderSize + newNameBytes);
           std::memcpy(rewrittenBuf.data(), renameInfo, kRenameHeaderSize);
-          auto* newInfo           = reinterpret_cast<FILE_RENAME_INFORMATION_EX*>(
-              rewrittenBuf.data());
+          auto* newInfo =
+              reinterpret_cast<FILE_RENAME_INFORMATION_EX*>(rewrittenBuf.data());
           newInfo->RootDirectory  = nullptr;
           newInfo->FileNameLength = static_cast<ULONG>(newNameBytes);
           if (newNameBytes > 0) {
@@ -1406,15 +1403,14 @@ DLLEXPORT NTSTATUS WINAPI usvfs::hook_NtSetInformationFile(
 
         // Cross-drive VFS redirect fallback when rename spans devices.
         if (res == STATUS_NOT_SAME_DEVICE && srcNtPath.size() > 0) {
-          const std::wstring srcDosPath(
-              usvfs::core::stripNtPrefix(srcNtPath.view()));
+          const std::wstring srcDosPath(usvfs::core::stripNtPrefix(srcNtPath.view()));
           RerouteW srcReroute =
               RerouteW::create(READ_CONTEXT(), callContext, srcDosPath.c_str());
           if ((srcReroute.wasRerouted() || writeReroute.wasRerouted()) &&
               srcReroute.fileName() != nullptr && writeReroute.fileName() != nullptr) {
-            const DWORD moveFlags =
-                MOVEFILE_COPY_ALLOWED | (replaceIfExists ? MOVEFILE_REPLACE_EXISTING : 0);
-            BOOL moved = FALSE;
+            const DWORD moveFlags = MOVEFILE_COPY_ALLOWED |
+                                    (replaceIfExists ? MOVEFILE_REPLACE_EXISTING : 0);
+            BOOL moved            = FALSE;
             {
               FunctionGroupLock lock(MutExHookGroup::ALL_GROUPS);
               if (isDir) {
@@ -1439,8 +1435,7 @@ DLLEXPORT NTSTATUS WINAPI usvfs::hook_NtSetInformationFile(
 
         if (res >= 0) {
           if (srcNtPath.size() > 0) {
-            const std::wstring srcDosPath(
-                usvfs::core::stripNtPrefix(srcNtPath.view()));
+            const std::wstring srcDosPath(usvfs::core::stripNtPrefix(srcNtPath.view()));
             if (!srcDosPath.empty()) {
               RerouteW readReroute =
                   RerouteW::create(READ_CONTEXT(), callContext, srcDosPath.c_str());
@@ -1457,8 +1452,7 @@ DLLEXPORT NTSTATUS WINAPI usvfs::hook_NtSetInformationFile(
             }
           }
 
-          const UnicodeString trackedDest =
-              usvfs::core::ensureNtPrefix(destDosPath);
+          const UnicodeString trackedDest = usvfs::core::ensureNtPrefix(destDosPath);
           READ_CONTEXT()->processState().handlePaths().insert(FileHandle, trackedDest);
         }
 
@@ -1619,9 +1613,9 @@ NTSTATUS WINAPI usvfs::hook_NtOpenFile(PHANDLE FileHandle, ACCESS_MASK DesiredAc
                                        ULONG ShareAccess, ULONG OpenOptions)
 {
   UnicodeString resolvedPath;
-  NTSTATUS res = ntdll_mess_NtOpenFile(FileHandle, DesiredAccess, ObjectAttributes,
-                                       IoStatusBlock, ShareAccess, OpenOptions,
-                                       resolvedPath);
+  NTSTATUS res =
+      ntdll_mess_NtOpenFile(FileHandle, DesiredAccess, ObjectAttributes, IoStatusBlock,
+                            ShareAccess, OpenOptions, resolvedPath);
   if (res >= 0 && ObjectAttributes && FileHandle &&
       (OpenOptions & FILE_OPEN_BY_FILE_ID) == 0 &&
       !usvfs::g_HooksDisabled.load(std::memory_order_relaxed)) {
@@ -1687,8 +1681,8 @@ NTSTATUS ntdll_mess_NtCreateFile(PHANDLE FileHandle, ACCESS_MASK DesiredAccess,
   if ((CreateOptions & FILE_OPEN_BY_FILE_ID) != 0) {
     return callOrigNtCreateFile(FileHandle, DesiredAccess, ObjectAttributes,
                                 IoStatusBlock, AllocationSize, FileAttributes,
-                                ShareAccess, CreateDisposition, CreateOptions,
-                                EaBuffer, EaLength);
+                                ShareAccess, CreateDisposition, CreateOptions, EaBuffer,
+                                EaLength);
   }
 
   return executeNtHook<MutExHookGroup::OPEN_FILE, HookId::NtCreateFile>(
@@ -1755,9 +1749,8 @@ NTSTATUS ntdll_mess_NtCreateFile(PHANDLE FileHandle, ACCESS_MASK DesiredAccess,
           break;
         }
 
-        DWORD convertedAccess =
-            DesiredAccess &
-            (GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE | GENERIC_ALL);
+        DWORD convertedAccess = DesiredAccess & (GENERIC_READ | GENERIC_WRITE |
+                                                 GENERIC_EXECUTE | GENERIC_ALL);
         if ((DesiredAccess &
              (FILE_READ_DATA | GENERIC_READ | GENERIC_ALL | MAXIMUM_ALLOWED)) != 0 ||
             (DesiredAccess & FILE_GENERIC_READ) == FILE_GENERIC_READ)
@@ -1777,10 +1770,11 @@ NTSTATUS ntdll_mess_NtCreateFile(PHANDLE FileHandle, ACCESS_MASK DesiredAccess,
         LPSECURITY_ATTRIBUTES lpSecurityAttributes = nullptr;
         if (ObjectAttributes != nullptr &&
             ObjectAttributes->SecurityDescriptor != nullptr) {
-          securityAttributes.nLength              = sizeof(securityAttributes);
-          securityAttributes.lpSecurityDescriptor = ObjectAttributes->SecurityDescriptor;
-          securityAttributes.bInheritHandle       = FALSE;
-          lpSecurityAttributes                    = &securityAttributes;
+          securityAttributes.nLength = sizeof(securityAttributes);
+          securityAttributes.lpSecurityDescriptor =
+              ObjectAttributes->SecurityDescriptor;
+          securityAttributes.bInheritHandle = FALSE;
+          lpSecurityAttributes              = &securityAttributes;
         }
 
         ULONG originalDisposition = CreateDisposition;
@@ -1796,11 +1790,12 @@ NTSTATUS ntdll_mess_NtCreateFile(PHANDLE FileHandle, ACCESS_MASK DesiredAccess,
             inPathW         = static_cast<LPCWSTR>(outResolvedPath);
           }
 
-          proceed = (CreateDisposition == FILE_OPEN)
-                        ? rerouter.rerouteOpenExisting(readContext, callContext, inPathW)
-                        : rerouter.rerouteCreate(readContext, callContext, inPathW,
-                                                 convertedDisposition, convertedAccess,
-                                                 lpSecurityAttributes);
+          proceed =
+              (CreateDisposition == FILE_OPEN)
+                  ? rerouter.rerouteOpenExisting(readContext, callContext, inPathW)
+                  : rerouter.rerouteCreate(readContext, callContext, inPathW,
+                                           convertedDisposition, convertedAccess,
+                                           lpSecurityAttributes);
         }
 
         if (proceed) {
@@ -1851,13 +1846,14 @@ NTSTATUS ntdll_mess_NtCreateFile(PHANDLE FileHandle, ACCESS_MASK DesiredAccess,
                 return p;
               };
               const std::wstring_view targetView =
-                  rerouter.fileName() != nullptr ? std::wstring_view(rerouter.fileName())
-                                                 : std::wstring_view{};
+                  rerouter.fileName() != nullptr
+                      ? std::wstring_view(rerouter.fileName())
+                      : std::wstring_view{};
               const std::wstring_view origStripped  = normStrip(inPathW);
               const std::wstring_view redirStripped = normStrip(targetView);
-              const bool isIdentity =
-                  origStripped.size() == redirStripped.size() &&
-                  usvfs::core::startsWithIgnoreCase<wchar_t>(origStripped, redirStripped);
+              const bool isIdentity = origStripped.size() == redirStripped.size() &&
+                                      usvfs::core::startsWithIgnoreCase<wchar_t>(
+                                          origStripped, redirStripped);
               if (!isIdentity) {
                 if (auto* state = HookContext::tryProcessState()) {
                   state->searchHandles().insert(
@@ -1972,8 +1968,7 @@ NTSTATUS WINAPI usvfs::hook_NtClose(HANDLE Handle)
         POST_REALCALL
 
         if (res >= 0 && pendingDeleteNtPath.size() > 0) {
-          std::wstring dosPath(
-              usvfs::core::stripNtPrefix(pendingDeleteNtPath.view()));
+          std::wstring dosPath(usvfs::core::stripNtPrefix(pendingDeleteNtPath.view()));
           if (!dosPath.empty()) {
             bool isDir = false;
             RerouteW reroute;
@@ -2095,7 +2090,8 @@ NTSTATUS WINAPI usvfs::hook_NtQueryAttributesFile(
             callOrigNtQueryAttributesFile(adjustedAttributes.get(), FileInformation);
         POST_REALCALL
 
-        res = fixObjectPathNotFound(res, readCtx, callContext, inPath, redir.redirected);
+        res =
+            fixObjectPathNotFound(res, readCtx, callContext, inPath, redir.redirected);
 
         if (redir.redirected) {
           LOG_CALL()
@@ -2137,7 +2133,8 @@ NTSTATUS WINAPI usvfs::hook_NtQueryFullAttributesFile(
                                                          FileInformation);
         POST_REALCALL
 
-        res = fixObjectPathNotFound(res, readCtx, callContext, inPath, redir.redirected);
+        res =
+            fixObjectPathNotFound(res, readCtx, callContext, inPath, redir.redirected);
 
         if (redir.redirected) {
           LOG_CALL()

@@ -8,60 +8,60 @@ namespace usvfs
 namespace
 {
 
-struct LockDepthEntry
-{
-  const ReentrantSRWLock* lock;
-  uint32_t sharedDepth;
-  uint32_t exclusiveDepth;
-  bool holdsExclusive;
-};
-
-struct ThreadLockTable
-{
-  static constexpr size_t MaxTrackedLocks = 16;
-  LockDepthEntry entries[MaxTrackedLocks];
-  size_t count;
-
-  LockDepthEntry* find(const ReentrantSRWLock* lock) noexcept
+  struct LockDepthEntry
   {
-    for (size_t i = 0; i < count; ++i) {
-      if (entries[i].lock == lock) {
-        return &entries[i];
+    const ReentrantSRWLock* lock;
+    uint32_t sharedDepth;
+    uint32_t exclusiveDepth;
+    bool holdsExclusive;
+  };
+
+  struct ThreadLockTable
+  {
+    static constexpr size_t MaxTrackedLocks = 16;
+    LockDepthEntry entries[MaxTrackedLocks];
+    size_t count;
+
+    LockDepthEntry* find(const ReentrantSRWLock* lock) noexcept
+    {
+      for (size_t i = 0; i < count; ++i) {
+        if (entries[i].lock == lock) {
+          return &entries[i];
+        }
       }
+      return nullptr;
     }
-    return nullptr;
-  }
 
-  LockDepthEntry& findOrAdd(const ReentrantSRWLock* lock) noexcept
-  {
-    if (auto* existing = find(lock)) {
-      return *existing;
+    LockDepthEntry& findOrAdd(const ReentrantSRWLock* lock) noexcept
+    {
+      if (auto* existing = find(lock)) {
+        return *existing;
+      }
+      if (count >= MaxTrackedLocks) {
+        // Fail fast in both Debug and Release instead of overflowing TLS memory.
+        __fastfail(FAST_FAIL_FATAL_APP_EXIT);
+      }
+      auto& entry          = entries[count++];
+      entry.lock           = lock;
+      entry.sharedDepth    = 0;
+      entry.exclusiveDepth = 0;
+      entry.holdsExclusive = false;
+      return entry;
     }
-    if (count >= MaxTrackedLocks) {
-      // Fail fast in both Debug and Release instead of overflowing TLS memory.
-      __fastfail(FAST_FAIL_FATAL_APP_EXIT);
-    }
-    auto& entry          = entries[count++];
-    entry.lock           = lock;
-    entry.sharedDepth    = 0;
-    entry.exclusiveDepth = 0;
-    entry.holdsExclusive = false;
-    return entry;
-  }
 
-  void remove(LockDepthEntry* entry) noexcept
-  {
-    assert(entry >= entries && entry < entries + count);
-    const size_t idx = static_cast<size_t>(entry - entries);
-    --count;
-    if (idx < count) {
-      entries[idx] = entries[count];
+    void remove(LockDepthEntry* entry) noexcept
+    {
+      assert(entry >= entries && entry < entries + count);
+      const size_t idx = static_cast<size_t>(entry - entries);
+      --count;
+      if (idx < count) {
+        entries[idx] = entries[count];
+      }
+      entries[count] = LockDepthEntry{nullptr, 0, 0, false};
     }
-    entries[count] = LockDepthEntry{nullptr, 0, 0, false};
-  }
-};
+  };
 
-thread_local ThreadLockTable t_LockTable{};
+  thread_local ThreadLockTable t_LockTable{};
 
 }  // namespace
 

@@ -23,7 +23,7 @@ std::vector<uint8_t> makeBothDirRecord(std::wstring_view name,
   const size_t headerSize = offsetof(FILE_BOTH_DIR_INFORMATION, FileName);
   const size_t nameBytes  = name.size() * sizeof(WCHAR);
   std::vector<uint8_t> buf(headerSize + nameBytes, 0);
-  auto* info = reinterpret_cast<FILE_BOTH_DIR_INFORMATION*>(buf.data());
+  auto* info            = reinterpret_cast<FILE_BOTH_DIR_INFORMATION*>(buf.data());
   info->NextEntryOffset = nextOffset;
   info->FileAttributes  = FILE_ATTRIBUTE_NORMAL;
   info->FileNameLength  = static_cast<ULONG>(nameBytes);
@@ -59,8 +59,7 @@ std::vector<std::wstring> readNamesFromBuffer(const uint8_t* buf, ULONG bytes)
   std::vector<std::wstring> names;
   ULONG pos = 0;
   while (pos < bytes) {
-    const auto* info =
-        reinterpret_cast<const FILE_BOTH_DIR_INFORMATION*>(buf + pos);
+    const auto* info = reinterpret_cast<const FILE_BOTH_DIR_INFORMATION*>(buf + pos);
     names.emplace_back(info->FileName, info->FileNameLength / sizeof(WCHAR));
     if (info->NextEntryOffset == 0) {
       break;
@@ -75,10 +74,10 @@ struct FakeDirEnv
 {
   std::unordered_map<HANDLE, std::vector<std::wstring>> dirContents;
   std::unordered_map<std::wstring, HANDLE> dirHandles;
-  int openCount  = 0;
-  int closeCount = 0;
-  int queryCount = 0;
-  int bulkQueries = 0;
+  int openCount     = 0;
+  int closeCount    = 0;
+  int queryCount    = 0;
+  int bulkQueries   = 0;
   int singleQueries = 0;
   std::unordered_map<HANDLE, bool> scanDone;
 
@@ -147,8 +146,12 @@ struct FakeDirEnv
                PUNICODE_STRING fn, BOOLEAN rs, ULONG_PTR& ret) {
           return query(h, buf, sz, ic, rse, fn, rs, ret);
         },
-        [this](const std::wstring& p) { return open(p); },
-        [this](HANDLE h) { close(h); });
+        [this](const std::wstring& p) {
+          return open(p);
+        },
+        [this](HANDLE h) {
+          close(h);
+        });
   }
 };
 
@@ -171,9 +174,9 @@ TEST(FileInformationBufferWriterTest, AlignmentOverrideShortNameNulAndOverflow)
   std::vector<uint8_t> buf(256, 0xCC);
   FileInformationBufferWriter writer(buf.data(), static_cast<ULONG>(buf.size()),
                                      FileBothDirectoryInformation);
-  EXPECT_EQ(STATUS_SUCCESS,
-            writer.appendEntry(rec1.data(), static_cast<ULONG>(rec1.size()),
-                               L"renamed.txt"));
+  EXPECT_EQ(
+      STATUS_SUCCESS,
+      writer.appendEntry(rec1.data(), static_cast<ULONG>(rec1.size()), L"renamed.txt"));
 
   auto* first = reinterpret_cast<FILE_BOTH_DIR_INFORMATION*>(buf.data());
   EXPECT_EQ(0, first->ShortNameLength);
@@ -204,8 +207,8 @@ TEST(FileInformationBufferWriterTest, AlignmentOverrideShortNameNulAndOverflow)
 TEST(VirtualDirectoryEnumeratorTest, SingleEntryRunUsesPatternQueryAndTwoPlusUsesBulk)
 {
   FakeDirEnv env;
-  const HANDLE hSingle = reinterpret_cast<HANDLE>(0x100);
-  const HANDLE hSmall  = reinterpret_cast<HANDLE>(0x104);
+  const HANDLE hSingle               = reinterpret_cast<HANDLE>(0x100);
+  const HANDLE hSmall                = reinterpret_cast<HANDLE>(0x104);
   env.dirHandles[LR"(C:\modSingle)"] = hSingle;
   env.dirHandles[LR"(C:\modSmall)"]  = hSmall;
 
@@ -235,7 +238,7 @@ TEST(VirtualDirectoryEnumeratorTest, SingleEntryRunUsesPatternQueryAndTwoPlusUse
 TEST(VirtualDirectoryEnumeratorTest, LargeRunUsesBulkScanAndHandlesAliases)
 {
   FakeDirEnv env;
-  const HANDLE hDir = reinterpret_cast<HANDLE>(0x200);
+  const HANDLE hDir                = reinterpret_cast<HANDLE>(0x200);
   env.dirHandles[LR"(C:\modBulk)"] = hDir;
 
   std::vector<VirtualDirectoryEntry> entries;
@@ -274,7 +277,7 @@ TEST(VirtualDirectoryEnumeratorTest, LargeRunUsesBulkScanAndHandlesAliases)
 TEST(VirtualDirectoryEnumeratorTest, BulkScanSingleEntryAndOverflowDrainWithoutRescan)
 {
   FakeDirEnv env;
-  const HANDLE hDir = reinterpret_cast<HANDLE>(0x300);
+  const HANDLE hDir               = reinterpret_cast<HANDLE>(0x300);
   env.dirHandles[LR"(C:\modBig)"] = hDir;
 
   std::vector<VirtualDirectoryEntry> entries;
@@ -323,7 +326,8 @@ TEST(VirtualDirectoryEnumeratorTest, BulkScanSingleEntryAndOverflowDrainWithoutR
 
 TEST(VirtualDirectoryEnumeratorTest, FilterAndCompactRealBuffer)
 {
-  auto packed = packBulkRecords({L"keep1.txt", L"shadow.txt", L"seen.txt", L"keep2.txt"});
+  auto packed =
+      packBulkRecords({L"keep1.txt", L"shadow.txt", L"seen.txt", L"keep2.txt"});
 
   VirtualDirectoryEnumerator en;
   en.markShadowed(L"SHADOW.TXT");
@@ -345,7 +349,8 @@ TEST(VirtualDirectoryEnumeratorTest, SmallRunEnforcesNtfsSingleTemplatePerHandle
   std::unordered_map<HANDLE, std::wstring> latchedPattern;
   std::unordered_map<HANDLE, bool> bulkDone;
   const std::vector<std::pair<std::wstring, int64_t>> files = {
-      {L"f0.txt", 10}, {L"f1.txt", 20}, {L"f2.txt", 30}, {L"f3.txt", 40}, {L"f4.txt", 50},
+      {L"f0.txt", 10}, {L"f1.txt", 20}, {L"f2.txt", 30},
+      {L"f3.txt", 40}, {L"f4.txt", 50},
   };
   std::unordered_map<std::wstring, int64_t> fileSizes(files.begin(), files.end());
   uintptr_t nextHandle = 0x1000;
@@ -385,7 +390,8 @@ TEST(VirtualDirectoryEnumeratorTest, SmallRunEnforcesNtfsSingleTemplatePerHandle
           return STATUS_INFO_LENGTH_MISMATCH;
         }
         auto [it, inserted] = latchedPattern.emplace(
-            dirHandle, std::wstring(fileName->Buffer, fileName->Length / sizeof(WCHAR)));
+            dirHandle,
+            std::wstring(fileName->Buffer, fileName->Length / sizeof(WCHAR)));
         const std::wstring& effective = it->second;
         auto szIt                     = fileSizes.find(effective);
         if (szIt == fileSizes.end()) {
@@ -447,7 +453,7 @@ TEST(VirtualDirectoryEnumeratorTest, SmallRunEnforcesNtfsSingleTemplatePerHandle
 TEST(VirtualDirectoryEnumeratorTest, PendingCountAndHasPendingIncludeBufferedRecords)
 {
   FakeDirEnv env;
-  const HANDLE hDir = reinterpret_cast<HANDLE>(0x400);
+  const HANDLE hDir                   = reinterpret_cast<HANDLE>(0x400);
   env.dirHandles[LR"(C:\modPending)"] = hDir;
 
   std::vector<VirtualDirectoryEntry> entries;
@@ -476,7 +482,7 @@ TEST(VirtualDirectoryEnumeratorTest, PendingCountAndHasPendingIncludeBufferedRec
 TEST(VirtualDirectoryEnumeratorTest, PreSplitEntriesShadowingAndFlatSlabRestart)
 {
   FakeDirEnv env;
-  const HANDLE hDir = reinterpret_cast<HANDLE>(0x500);
+  const HANDLE hDir                    = reinterpret_cast<HANDLE>(0x500);
   env.dirHandles[LR"(C:\modPreSplit)"] = hDir;
 
   std::vector<usvfs::PreSplitDirectoryEntry> entries;

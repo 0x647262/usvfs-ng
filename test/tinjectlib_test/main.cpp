@@ -101,9 +101,9 @@ bool spawn(HANDLE& processHandle, HANDLE& threadHandle, DWORD flags = CREATE_SUS
   si.cb = sizeof(si);
 
   PROCESS_INFORMATION pi{};
-  BOOL success = ::CreateProcessW(
-      INJECT_BIN, cmdLine.empty() ? nullptr : cmdLine.data(), nullptr, nullptr, FALSE,
-      flags, nullptr, nullptr, &si, &pi);
+  BOOL success =
+      ::CreateProcessW(INJECT_BIN, cmdLine.empty() ? nullptr : cmdLine.data(), nullptr,
+                       nullptr, FALSE, flags, nullptr, nullptr, &si, &pi);
 
   if (!success) {
     throw windows_error("failed to start process");
@@ -285,8 +285,8 @@ TEST(InjectingTest, InjectionLiveAttachCreateRemoteThread)
 
   std::wstring cmd = std::wstring(L"\"") + INJECT_BIN + L"\" --ready-event=" +
                      readyName + L" --stop-event=" + stopName;
-  HANDLE process = nullptr;
-  HANDLE thread  = nullptr;
+  HANDLE process   = nullptr;
+  HANDLE thread    = nullptr;
   spawn(process, thread, 0, cmd);
   ScopedHandle pGuard(process);
   ScopedHandle tGuard(thread);

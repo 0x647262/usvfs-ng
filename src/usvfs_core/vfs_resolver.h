@@ -40,7 +40,9 @@ struct CreateTargetResult
 template <typename T>
 concept RedirectionStoreConcept = requires(const T& store, std::string_view utf8Path) {
   { store.lookup(utf8Path) } -> std::convertible_to<StoreLookupResult>;
-  { store.findDeepestCreateTarget(utf8Path) } -> std::convertible_to<CreateTargetResult>;
+  {
+    store.findDeepestCreateTarget(utf8Path)
+  } -> std::convertible_to<CreateTargetResult>;
 };
 
 template <typename T>
@@ -51,7 +53,9 @@ concept DeleteStateConcept = requires(const T& deletes, const std::wstring& real
 template <typename T>
 concept HostFileSystemConcept =
     requires(const T& fs, const wchar_t* path, unsigned long& outLastError) {
-      { fs.realFileAttributes(path, outLastError) } -> std::convertible_to<unsigned long>;
+      {
+        fs.realFileAttributes(path, outLastError)
+      } -> std::convertible_to<unsigned long>;
     };
 
 enum class CreateDispositionKind : uint8_t
@@ -113,8 +117,8 @@ public:
     const std::string_view utf8 = utf8Buf.assign(canonicalPath);
     const StoreLookupResult hit = m_Store.lookup(utf8);
 
-    if (hit.found && (!hit.linkTargetUtf8.empty() || !hit.resolvedTargetOverride.empty() ||
-                      hit.isDirectory)) {
+    if (hit.found && (!hit.linkTargetUtf8.empty() ||
+                      !hit.resolvedTargetOverride.empty() || hit.isDirectory)) {
       std::wstring target;
       if (!hit.resolvedTargetOverride.empty()) {
         target = hit.resolvedTargetOverride;
@@ -133,7 +137,7 @@ public:
       return decision;
     }
 
-    decision.action     = RerouteAction::Passthrough;
+    decision.action = RerouteAction::Passthrough;
     decision.targetPath.assign(originalInput);
     return decision;
   }
@@ -156,8 +160,8 @@ public:
     }
 
     Utf8PathBuffer utf8Buf;
-    const std::string_view utf8   = utf8Buf.assign(canonicalPath);
-    const CreateTargetResult hit  = m_Store.findDeepestCreateTarget(utf8);
+    const std::string_view utf8  = utf8Buf.assign(canonicalPath);
+    const CreateTargetResult hit = m_Store.findDeepestCreateTarget(utf8);
     if (hit.found) {
       std::wstring target =
           joinRelativeTarget(hit.basePath, hit.targetPath, canonicalPath);
@@ -171,7 +175,7 @@ public:
       return decision;
     }
 
-    decision.action     = RerouteAction::Passthrough;
+    decision.action = RerouteAction::Passthrough;
     decision.targetPath.assign(originalInput);
     return decision;
   }
@@ -182,7 +186,8 @@ private:
 };
 
 // Plans create/open rerouting decisions without invoking hooked APIs.
-// HostFS::realFileAttributes MUST bypass FILE_ATTRIBUTES hooks (e.g. FunctionGroupLock).
+// HostFS::realFileAttributes MUST bypass FILE_ATTRIBUTES hooks (e.g.
+// FunctionGroupLock).
 template <RedirectionStoreConcept Store, DeleteStateConcept DeleteState,
           HostFileSystemConcept HostFS>
 class CreateDispositionPlanner
@@ -223,8 +228,8 @@ public:
     OpenIntent intent = OpenIntent::Existing;
     const bool isFile = virtualAttributes != kInvalidFileAttributes &&
                         (virtualAttributes & kFileAttributeDirectory) == 0;
-    const bool isDir = virtualAttributes != kInvalidFileAttributes &&
-                       (virtualAttributes & kFileAttributeDirectory) != 0;
+    const bool isDir  = virtualAttributes != kInvalidFileAttributes &&
+                        (virtualAttributes & kFileAttributeDirectory) != 0;
 
     unsigned long errorOverride = kErrorSuccess;
     switch (disposition) {
@@ -238,7 +243,7 @@ public:
     case CreateDispositionKind::CreateNew:
       if (isFile || isDir) {
         RerouteDecision fail;
-        fail.action               = RerouteAction::GuaranteedFailure;
+        fail.action = RerouteAction::GuaranteedFailure;
         fail.realPath.assign(canonicalPath);
         fail.targetPath.assign(originalInput);
         fail.isDirectory          = isDir;
@@ -260,7 +265,7 @@ public:
     case CreateDispositionKind::TruncateExisting:
       if ((desiredAccess & kGenericWrite) == 0) {
         RerouteDecision fail;
-        fail.action               = RerouteAction::GuaranteedFailure;
+        fail.action = RerouteAction::GuaranteedFailure;
         fail.realPath.assign(canonicalPath);
         fail.targetPath.assign(originalInput);
         fail.isDirectory          = isDir;
@@ -278,13 +283,13 @@ public:
     }
 
     auto realIsDir = [&](const std::wstring& path) {
-      unsigned long err = kErrorSuccess;
+      unsigned long err        = kErrorSuccess;
       const unsigned long attr = m_HostFs.realFileAttributes(path.c_str(), err);
       return attr != kInvalidFileAttributes && (attr & kFileAttributeDirectory) != 0;
     };
 
     auto realDirectlyAvailable = [&](const std::wstring& path) {
-      unsigned long err = kErrorSuccess;
+      unsigned long err        = kErrorSuccess;
       const unsigned long attr = m_HostFs.realFileAttributes(path.c_str(), err);
       return attr == kInvalidFileAttributes && err == kErrorFileNotFound;
     };

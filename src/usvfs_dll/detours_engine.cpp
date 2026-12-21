@@ -21,162 +21,166 @@ namespace usvfs
 namespace
 {
 
-using NtGetNextThread_t = NTSTATUS(NTAPI*)(
-    HANDLE ProcessHandle, HANDLE ThreadHandle, ACCESS_MASK DesiredAccess,
-    ULONG HandleAttributes, ULONG Flags, PHANDLE NewThreadHandle);
+  using NtGetNextThread_t = NTSTATUS(NTAPI*)(HANDLE ProcessHandle, HANDLE ThreadHandle,
+                                             ACCESS_MASK DesiredAccess,
+                                             ULONG HandleAttributes, ULONG Flags,
+                                             PHANDLE NewThreadHandle);
 
-constexpr int kMaxForwardDepth       = 8;
-constexpr size_t kMaxSuspendedThreads = 1024;
+  constexpr int kMaxForwardDepth        = 8;
+  constexpr size_t kMaxSuspendedThreads = 1024;
 
-// Resolves an exported function directly from the PE export directory so IAT/EAT
-// hooks on GetProcAddress cannot interfere. Never calls LoadLibraryA (avoids
-// loader-lock deadlocks and module refcount leaks).
-FARPROC resolveExportAddress(HMODULE module, LPCSTR functionName, int depth = 0)
-{
-  if (module == nullptr || functionName == nullptr || depth > kMaxForwardDepth) {
-    return nullptr;
-  }
-
-  auto* base      = reinterpret_cast<LPBYTE>(module);
-  auto* dosHeader = reinterpret_cast<PIMAGE_DOS_HEADER>(base);
-  if (dosHeader->e_magic != IMAGE_DOS_SIGNATURE) {
-    return nullptr;
-  }
-
-  auto* ntHeaders = reinterpret_cast<PIMAGE_NT_HEADERS>(base + dosHeader->e_lfanew);
-  if (ntHeaders->Signature != IMAGE_NT_SIGNATURE) {
-    return nullptr;
-  }
-
-  const auto& optionalHeader = ntHeaders->OptionalHeader;
-  if (optionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_EXPORT) {
-    return nullptr;
-  }
-
-  const auto& exportDataDir =
-      optionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
-  if (exportDataDir.VirtualAddress == 0 || exportDataDir.Size == 0) {
-    return nullptr;
-  }
-
-  auto* exportDir =
-      reinterpret_cast<PIMAGE_EXPORT_DIRECTORY>(base + exportDataDir.VirtualAddress);
-  const auto* names = reinterpret_cast<const ULONG*>(base + exportDir->AddressOfNames);
-  const auto* ordinals =
-      reinterpret_cast<const USHORT*>(base + exportDir->AddressOfNameOrdinals);
-  const auto* functions =
-      reinterpret_cast<const ULONG*>(base + exportDir->AddressOfFunctions);
-
-  for (DWORD i = 0; i < exportDir->NumberOfNames; ++i) {
-    const char* curName = reinterpret_cast<const char*>(base + names[i]);
-    if (std::strcmp(functionName, curName) == 0) {
-      const ULONG funcRva = functions[ordinals[i]];
-      if (funcRva >= exportDataDir.VirtualAddress &&
-          funcRva < exportDataDir.VirtualAddress + exportDataDir.Size) {
-        char* forwardStr = _strdup(reinterpret_cast<const char*>(base + funcRva));
-        if (forwardStr == nullptr) {
-          break;
-        }
-        ON_BLOCK_EXIT([forwardStr]() {
-          std::free(forwardStr);
-        });
-
-        char* dot = std::strchr(forwardStr, '.');
-        if (dot == nullptr) {
-          break;
-        }
-        *dot                    = '\0';
-        const char* forwardFunc = dot + 1;
-
-        if (HMODULE forwardMod = ::GetModuleHandleA(forwardStr)) {
-          if (FARPROC resolved = resolveExportAddress(forwardMod, forwardFunc, depth + 1)) {
-            return resolved;
-          }
-        }
-        // Do NOT call LoadLibraryA here (loader lock / leaked refcount).
-        // Fall back directly to GetProcAddress (handles API-set forwarders).
-        return ::GetProcAddress(module, functionName);
-      }
-      return reinterpret_cast<FARPROC>(base + funcRva);
+  // Resolves an exported function directly from the PE export directory so IAT/EAT
+  // hooks on GetProcAddress cannot interfere. Never calls LoadLibraryA (avoids
+  // loader-lock deadlocks and module refcount leaks).
+  FARPROC resolveExportAddress(HMODULE module, LPCSTR functionName, int depth = 0)
+  {
+    if (module == nullptr || functionName == nullptr || depth > kMaxForwardDepth) {
+      return nullptr;
     }
+
+    auto* base      = reinterpret_cast<LPBYTE>(module);
+    auto* dosHeader = reinterpret_cast<PIMAGE_DOS_HEADER>(base);
+    if (dosHeader->e_magic != IMAGE_DOS_SIGNATURE) {
+      return nullptr;
+    }
+
+    auto* ntHeaders = reinterpret_cast<PIMAGE_NT_HEADERS>(base + dosHeader->e_lfanew);
+    if (ntHeaders->Signature != IMAGE_NT_SIGNATURE) {
+      return nullptr;
+    }
+
+    const auto& optionalHeader = ntHeaders->OptionalHeader;
+    if (optionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_EXPORT) {
+      return nullptr;
+    }
+
+    const auto& exportDataDir =
+        optionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    if (exportDataDir.VirtualAddress == 0 || exportDataDir.Size == 0) {
+      return nullptr;
+    }
+
+    auto* exportDir =
+        reinterpret_cast<PIMAGE_EXPORT_DIRECTORY>(base + exportDataDir.VirtualAddress);
+    const auto* names =
+        reinterpret_cast<const ULONG*>(base + exportDir->AddressOfNames);
+    const auto* ordinals =
+        reinterpret_cast<const USHORT*>(base + exportDir->AddressOfNameOrdinals);
+    const auto* functions =
+        reinterpret_cast<const ULONG*>(base + exportDir->AddressOfFunctions);
+
+    for (DWORD i = 0; i < exportDir->NumberOfNames; ++i) {
+      const char* curName = reinterpret_cast<const char*>(base + names[i]);
+      if (std::strcmp(functionName, curName) == 0) {
+        const ULONG funcRva = functions[ordinals[i]];
+        if (funcRva >= exportDataDir.VirtualAddress &&
+            funcRva < exportDataDir.VirtualAddress + exportDataDir.Size) {
+          char* forwardStr = _strdup(reinterpret_cast<const char*>(base + funcRva));
+          if (forwardStr == nullptr) {
+            break;
+          }
+          ON_BLOCK_EXIT([forwardStr]() {
+            std::free(forwardStr);
+          });
+
+          char* dot = std::strchr(forwardStr, '.');
+          if (dot == nullptr) {
+            break;
+          }
+          *dot                    = '\0';
+          const char* forwardFunc = dot + 1;
+
+          if (HMODULE forwardMod = ::GetModuleHandleA(forwardStr)) {
+            if (FARPROC resolved =
+                    resolveExportAddress(forwardMod, forwardFunc, depth + 1)) {
+              return resolved;
+            }
+          }
+          // Do NOT call LoadLibraryA here (loader lock / leaked refcount).
+          // Fall back directly to GetProcAddress (handles API-set forwarders).
+          return ::GetProcAddress(module, functionName);
+        }
+        return reinterpret_cast<FARPROC>(base + funcRva);
+      }
+    }
+
+    return ::GetProcAddress(module, functionName);
   }
 
-  return ::GetProcAddress(module, functionName);
-}
+  // Enumerates other threads in the current process into a fixed stack buffer
+  // with zero heap allocation and zero logging.
+  size_t collectOtherThreadsNoAlloc(HMODULE ntdll,
+                                    HANDLE (&outThreads)[kMaxSuspendedThreads],
+                                    HANDLE& outSnapshot) noexcept
+  {
+    const DWORD currentTid   = ::GetCurrentThreadId();
+    const HANDLE currentProc = ::GetCurrentProcess();
+    size_t count             = 0;
+    outSnapshot              = INVALID_HANDLE_VALUE;
 
-// Enumerates other threads in the current process into a fixed stack buffer
-// with zero heap allocation and zero logging.
-size_t collectOtherThreadsNoAlloc(HMODULE ntdll, HANDLE (&outThreads)[kMaxSuspendedThreads],
-                                  HANDLE& outSnapshot) noexcept
-{
-  const DWORD currentTid   = ::GetCurrentThreadId();
-  const HANDLE currentProc = ::GetCurrentProcess();
-  size_t count             = 0;
-  outSnapshot              = INVALID_HANDLE_VALUE;
+    NtGetNextThread_t pNtGetNextThread = nullptr;
+    if (ntdll != nullptr) {
+      pNtGetNextThread = reinterpret_cast<NtGetNextThread_t>(
+          ::GetProcAddress(ntdll, "NtGetNextThread"));
+    }
 
-  NtGetNextThread_t pNtGetNextThread = nullptr;
-  if (ntdll != nullptr) {
-    pNtGetNextThread = reinterpret_cast<NtGetNextThread_t>(
-        ::GetProcAddress(ntdll, "NtGetNextThread"));
-  }
-
-  if (pNtGetNextThread != nullptr) {
-    constexpr ACCESS_MASK kThreadAccess =
-        THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT |
-        THREAD_QUERY_INFORMATION;
-    HANDLE curThread   = nullptr;
-    HANDLE selfToClose = nullptr;
-    while (count < kMaxSuspendedThreads) {
-      HANDLE nextThread = nullptr;
-      const NTSTATUS st =
-          pNtGetNextThread(currentProc, curThread, kThreadAccess, 0, 0, &nextThread);
+    if (pNtGetNextThread != nullptr) {
+      constexpr ACCESS_MASK kThreadAccess = THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT |
+                                            THREAD_SET_CONTEXT |
+                                            THREAD_QUERY_INFORMATION;
+      HANDLE curThread                    = nullptr;
+      HANDLE selfToClose                  = nullptr;
+      while (count < kMaxSuspendedThreads) {
+        HANDLE nextThread = nullptr;
+        const NTSTATUS st =
+            pNtGetNextThread(currentProc, curThread, kThreadAccess, 0, 0, &nextThread);
+        if (selfToClose != nullptr) {
+          ::CloseHandle(selfToClose);
+          selfToClose = nullptr;
+        }
+        if (st < 0 || nextThread == nullptr) {
+          break;
+        }
+        curThread = nextThread;
+        if (::GetThreadId(nextThread) != currentTid) {
+          outThreads[count++] = nextThread;
+        } else {
+          // Keep self handle alive until after the next NtGetNextThread call.
+          selfToClose = nextThread;
+        }
+      }
       if (selfToClose != nullptr) {
         ::CloseHandle(selfToClose);
-        selfToClose = nullptr;
       }
-      if (st < 0 || nextThread == nullptr) {
-        break;
-      }
-      curThread = nextThread;
-      if (::GetThreadId(nextThread) != currentTid) {
-        outThreads[count++] = nextThread;
-      } else {
-        // Keep self handle alive until after the next NtGetNextThread call.
-        selfToClose = nextThread;
-      }
+      return count;
     }
-    if (selfToClose != nullptr) {
-      ::CloseHandle(selfToClose);
+
+    HANDLE snapshot = ::CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) {
+      return 0;
+    }
+    outSnapshot = snapshot;
+
+    const DWORD currentPid = ::GetCurrentProcessId();
+    THREADENTRY32 te{};
+    te.dwSize = sizeof(te);
+    if (::Thread32First(snapshot, &te)) {
+      do {
+        if (count >= kMaxSuspendedThreads) {
+          break;
+        }
+        if (te.th32OwnerProcessID == currentPid && te.th32ThreadID != currentTid) {
+          HANDLE hThread = ::OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT |
+                                            THREAD_SET_CONTEXT,
+                                        FALSE, te.th32ThreadID);
+          if (hThread != nullptr) {
+            outThreads[count++] = hThread;
+          }
+        }
+      } while (::Thread32Next(snapshot, &te));
     }
     return count;
   }
-
-  HANDLE snapshot = ::CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-  if (snapshot == INVALID_HANDLE_VALUE) {
-    return 0;
-  }
-  outSnapshot = snapshot;
-
-  const DWORD currentPid = ::GetCurrentProcessId();
-  THREADENTRY32 te{};
-  te.dwSize = sizeof(te);
-  if (::Thread32First(snapshot, &te)) {
-    do {
-      if (count >= kMaxSuspendedThreads) {
-        break;
-      }
-      if (te.th32OwnerProcessID == currentPid && te.th32ThreadID != currentTid) {
-        HANDLE hThread = ::OpenThread(
-            THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT, FALSE,
-            te.th32ThreadID);
-        if (hThread != nullptr) {
-          outThreads[count++] = hThread;
-        }
-      }
-    } while (::Thread32Next(snapshot, &te));
-  }
-  return count;
-}
 
 }  // namespace
 
@@ -349,7 +353,8 @@ bool DetoursEngine::install(const HookSpec& spec)
       return false;
     }
   } else if (!m_TransactionOpen) {
-    spdlog::get("usvfs")->error("no open detours transaction for {}", spec.functionName);
+    spdlog::get("usvfs")->error("no open detours transaction for {}",
+                                spec.functionName);
     return false;
   }
 
@@ -370,7 +375,8 @@ bool DetoursEngine::install(const HookSpec& spec)
   LPVOID prevSlotVal = nullptr;
 
   if (module1 != nullptr) {
-    funcAddr1 = reinterpret_cast<LPVOID>(resolveExportAddress(module1, spec.functionName));
+    funcAddr1 =
+        reinterpret_cast<LPVOID>(resolveExportAddress(module1, spec.functionName));
     if (funcAddr1 != nullptr &&
         tryAttachAddress(funcAddr1, spec, it->ppTarget, err, prevSlotVal)) {
       attached   = true;
@@ -380,7 +386,8 @@ bool DetoursEngine::install(const HookSpec& spec)
   }
 
   if (!attached && module2 != nullptr) {
-    funcAddr2 = reinterpret_cast<LPVOID>(resolveExportAddress(module2, spec.functionName));
+    funcAddr2 =
+        reinterpret_cast<LPVOID>(resolveExportAddress(module2, spec.functionName));
     if (funcAddr2 != nullptr && funcAddr2 != funcAddr1 &&
         tryAttachAddress(funcAddr2, spec, it->ppTarget, err, prevSlotVal)) {
       attached   = true;
