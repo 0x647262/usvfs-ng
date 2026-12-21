@@ -7,6 +7,20 @@
 namespace usvfs
 {
 
+extern NtQueryFullAttributesFile_type orig_NtQueryFullAttributesFile;
+extern NtQueryAttributesFile_type orig_NtQueryAttributesFile;
+extern NtQueryDirectoryFile_type orig_NtQueryDirectoryFile;
+extern NtQueryDirectoryFileEx_type orig_NtQueryDirectoryFileEx;
+extern NtQueryObject_type orig_NtQueryObject;
+extern NtQueryInformationFile_type orig_NtQueryInformationFile;
+extern NtQueryInformationByName_type orig_NtQueryInformationByName;
+extern NtSetInformationFile_type orig_NtSetInformationFile;
+extern NtDeleteFile_type orig_NtDeleteFile;
+extern NtOpenFile_type orig_NtOpenFile;
+extern NtCreateFile_type orig_NtCreateFile;
+extern NtClose_type orig_NtClose;
+extern NtTerminateProcess_type orig_NtTerminateProcess;
+
 DLLEXPORT NTSTATUS WINAPI
 hook_NtQueryFullAttributesFile(POBJECT_ATTRIBUTES ObjectAttributes,
                                PFILE_NETWORK_OPEN_INFORMATION FileInformation);
@@ -37,6 +51,12 @@ DLLEXPORT NTSTATUS WINAPI hook_NtQueryInformationFile(
 DLLEXPORT NTSTATUS WINAPI hook_NtQueryInformationByName(
     POBJECT_ATTRIBUTES ObjectAttributes, PIO_STATUS_BLOCK IoStatusBlock,
     PVOID FileInformation, ULONG Length, FILE_INFORMATION_CLASS FileInformationClass);
+
+DLLEXPORT NTSTATUS WINAPI hook_NtSetInformationFile(
+    HANDLE FileHandle, PIO_STATUS_BLOCK IoStatusBlock, PVOID FileInformation,
+    ULONG Length, FILE_INFORMATION_CLASS FileInformationClass);
+
+DLLEXPORT NTSTATUS WINAPI hook_NtDeleteFile(POBJECT_ATTRIBUTES ObjectAttributes);
 
 DLLEXPORT NTSTATUS WINAPI hook_NtOpenFile(PHANDLE FileHandle, ACCESS_MASK DesiredAccess,
                                           POBJECT_ATTRIBUTES ObjectAttributes,

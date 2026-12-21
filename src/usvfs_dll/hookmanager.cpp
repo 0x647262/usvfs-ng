@@ -54,7 +54,7 @@ LPVOID* origSlot(FnPtr& fn) noexcept
   HookSpec                                                                             \
   {                                                                                    \
     HookModule::KernelBaseOrKernel32, #name, reinterpret_cast<LPVOID>(&hook_##name),   \
-        nullptr, nullptr, nullptr                                                      \
+        origSlot(orig_##name), reinterpret_cast<LPVOID>(&::name), nullptr              \
   }
 
 #define HOOK_SPEC_K32_OPT(name, origFn, cond)                                          \
@@ -68,19 +68,29 @@ LPVOID* origSlot(FnPtr& fn) noexcept
   HookSpec                                                                             \
   {                                                                                    \
     HookModule::Ntdll, #name, reinterpret_cast<LPVOID>(&hook_##name),                  \
-        nullptr, nullptr, nullptr                                                      \
+        origSlot(orig_##name), nullptr, nullptr                                        \
   }
 
+// Declarative hook installation table (order preserved: LoadLibrary and
+// GetModuleFileName are installed last because usvfs uses them during init).
+//
+// Consolidated into the ntdll narrow waist:
+//   - GetFileAttributes[Ex][A/W] -> NtQueryAttributesFile / NtQueryFullAttributesFile
+//                                   / NtQueryInformationByName (with
+//                                   STATUS_OBJECT_PATH_NOT_FOUND -> NAME_NOT_FOUND)
+//   - SetFileAttributesW         -> NtOpenFile + NtSetInformationFile
+//   - DeleteFileW / RemoveDirW   -> NtDeleteFile + NtSetInformationFile(Disposition)
+//                                   + NtClose pending-delete
+// (Retired Win32 hook wrappers removed; all callers route through ntdll.)
+//
+// Kept at Win32 layer:
+//   - CreateDirectoryW: uses RerouteW::createOrNew + insertMapping(..., true) with
+//     fake-dir cleanup on virtual directory merges.
+//   - MoveFile*, CopyFile*, *PrivateProfile*, Get/SetCurrentDirectory*,
+//     GetFullPathName*, FindFirstFileExW, LoadLibraryEx*, GetModuleFileName*,
+//     CreateProcessInternalW, ExitProcess.
 const HookSpec kHookTable[] = {
-    HOOK_SPEC_K32(GetFileAttributesExA),
-    HOOK_SPEC_K32(GetFileAttributesA),
-    HOOK_SPEC_K32(GetFileAttributesExW),
-    HOOK_SPEC_K32(GetFileAttributesW),
-    HOOK_SPEC_K32(SetFileAttributesW),
-
     HOOK_SPEC_K32(CreateDirectoryW),
-    HOOK_SPEC_K32(RemoveDirectoryW),
-    HOOK_SPEC_K32(DeleteFileW),
     HOOK_SPEC_K32(GetCurrentDirectoryA),
     HOOK_SPEC_K32(GetCurrentDirectoryW),
     HOOK_SPEC_K32(SetCurrentDirectoryA),
@@ -118,6 +128,8 @@ const HookSpec kHookTable[] = {
     HOOK_SPEC_NT(NtQueryObject),
     HOOK_SPEC_NT(NtQueryInformationFile),
     HOOK_SPEC_NT(NtQueryInformationByName),
+    HOOK_SPEC_NT(NtSetInformationFile),
+    HOOK_SPEC_NT(NtDeleteFile),
     HOOK_SPEC_NT(NtOpenFile),
     HOOK_SPEC_NT(NtCreateFile),
     HOOK_SPEC_NT(NtClose),
@@ -126,6 +138,7 @@ const HookSpec kHookTable[] = {
     HOOK_SPEC_K32(LoadLibraryExA),
     HOOK_SPEC_K32(LoadLibraryExW),
 
+    // Installed late because usvfs calls GetModuleFileName itself during logging/init.
     HOOK_SPEC_K32(GetModuleFileNameA),
     HOOK_SPEC_K32(GetModuleFileNameW),
 };

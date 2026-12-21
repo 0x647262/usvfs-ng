@@ -1,8 +1,10 @@
 #include "ntdll.h"
 
+#include <cstddef>
+#include <cstring>
+#include <limits>
 #include <mutex>
-#include <queue>
-#include <set>
+#include <vector>
 
 #include <boost/filesystem.hpp>
 
@@ -13,13 +15,173 @@
 #include <unicodestring.h>
 #include <usvfs.h>
 
+#include <vfs_path_policy.h>
+#include <vfs_resolver.h>
+
+#include <directory_enumerator.h>
+#include "../hook_guard.h"
 #include "../hookcallcontext.h"
 #include "../hookcontext.h"
 #include "../maptracker.h"
 #include "../stringcast_boost.h"
+#include "../vfs_mutation_service.h"
 
-#include "hooks/file_information_utils.h"
-#include "sharedids.h"
+#include <hooks/file_information_utils.h>
+#include "kernel32.h"
+
+namespace usvfs
+{
+NtQueryFullAttributesFile_type orig_NtQueryFullAttributesFile = nullptr;
+NtQueryAttributesFile_type orig_NtQueryAttributesFile         = nullptr;
+NtQueryDirectoryFile_type orig_NtQueryDirectoryFile           = nullptr;
+NtQueryDirectoryFileEx_type orig_NtQueryDirectoryFileEx       = nullptr;
+NtQueryObject_type orig_NtQueryObject                         = nullptr;
+NtQueryInformationFile_type orig_NtQueryInformationFile       = nullptr;
+NtQueryInformationByName_type orig_NtQueryInformationByName   = nullptr;
+NtSetInformationFile_type orig_NtSetInformationFile           = nullptr;
+NtDeleteFile_type orig_NtDeleteFile                           = nullptr;
+NtOpenFile_type orig_NtOpenFile                               = nullptr;
+NtCreateFile_type orig_NtCreateFile                           = nullptr;
+NtClose_type orig_NtClose                                     = nullptr;
+NtTerminateProcess_type orig_NtTerminateProcess               = nullptr;
+}  // namespace usvfs
+
+namespace
+{
+inline NTSTATUS callOrigNtQueryFullAttributesFile(
+    POBJECT_ATTRIBUTES ObjectAttributes, PFILE_NETWORK_OPEN_INFORMATION FileInformation)
+{
+  return usvfs::orig_NtQueryFullAttributesFile
+             ? usvfs::orig_NtQueryFullAttributesFile(ObjectAttributes, FileInformation)
+             : ::NtQueryFullAttributesFile(ObjectAttributes, FileInformation);
+}
+inline NTSTATUS callOrigNtQueryAttributesFile(POBJECT_ATTRIBUTES ObjectAttributes,
+                                              PFILE_BASIC_INFORMATION FileInformation)
+{
+  return usvfs::orig_NtQueryAttributesFile
+             ? usvfs::orig_NtQueryAttributesFile(ObjectAttributes, FileInformation)
+             : ::NtQueryAttributesFile(ObjectAttributes, FileInformation);
+}
+inline NTSTATUS callOrigNtQueryDirectoryFile(
+    HANDLE FileHandle, HANDLE Event, PIO_APC_ROUTINE ApcRoutine, PVOID ApcContext,
+    PIO_STATUS_BLOCK IoStatusBlock, PVOID FileInformation, ULONG Length,
+    FILE_INFORMATION_CLASS FileInformationClass, BOOLEAN ReturnSingleEntry,
+    PUNICODE_STRING FileName, BOOLEAN RestartScan)
+{
+  return usvfs::orig_NtQueryDirectoryFile
+             ? usvfs::orig_NtQueryDirectoryFile(
+                   FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock,
+                   FileInformation, Length, FileInformationClass, ReturnSingleEntry,
+                   FileName, RestartScan)
+             : ::NtQueryDirectoryFile(FileHandle, Event, ApcRoutine, ApcContext,
+                                      IoStatusBlock, FileInformation, Length,
+                                      FileInformationClass, ReturnSingleEntry, FileName,
+                                      RestartScan);
+}
+inline NTSTATUS callOrigNtQueryDirectoryFileEx(
+    HANDLE FileHandle, HANDLE Event, PIO_APC_ROUTINE ApcRoutine, PVOID ApcContext,
+    PIO_STATUS_BLOCK IoStatusBlock, PVOID FileInformation, ULONG Length,
+    FILE_INFORMATION_CLASS FileInformationClass, ULONG QueryFlags,
+    PUNICODE_STRING FileName)
+{
+  return usvfs::orig_NtQueryDirectoryFileEx
+             ? usvfs::orig_NtQueryDirectoryFileEx(
+                   FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock,
+                   FileInformation, Length, FileInformationClass, QueryFlags, FileName)
+             : ::NtQueryDirectoryFileEx(FileHandle, Event, ApcRoutine, ApcContext,
+                                        IoStatusBlock, FileInformation, Length,
+                                        FileInformationClass, QueryFlags, FileName);
+}
+inline NTSTATUS callOrigNtQueryObject(
+    HANDLE Handle, OBJECT_INFORMATION_CLASS ObjectInformationClass,
+    PVOID ObjectInformation, ULONG ObjectInformationLength, PULONG ReturnLength)
+{
+  return usvfs::orig_NtQueryObject
+             ? usvfs::orig_NtQueryObject(Handle, ObjectInformationClass,
+                                         ObjectInformation, ObjectInformationLength,
+                                         ReturnLength)
+             : ::NtQueryObject(Handle, ObjectInformationClass, ObjectInformation,
+                               ObjectInformationLength, ReturnLength);
+}
+inline NTSTATUS callOrigNtQueryInformationFile(
+    HANDLE FileHandle, PIO_STATUS_BLOCK IoStatusBlock, PVOID FileInformation,
+    ULONG Length, FILE_INFORMATION_CLASS FileInformationClass)
+{
+  return usvfs::orig_NtQueryInformationFile
+             ? usvfs::orig_NtQueryInformationFile(FileHandle, IoStatusBlock,
+                                                  FileInformation, Length,
+                                                  FileInformationClass)
+             : ::NtQueryInformationFile(FileHandle, IoStatusBlock, FileInformation,
+                                        Length, FileInformationClass);
+}
+inline NTSTATUS callOrigNtQueryInformationByName(
+    POBJECT_ATTRIBUTES ObjectAttributes, PIO_STATUS_BLOCK IoStatusBlock,
+    PVOID FileInformation, ULONG Length, FILE_INFORMATION_CLASS FileInformationClass)
+{
+  return usvfs::orig_NtQueryInformationByName
+             ? usvfs::orig_NtQueryInformationByName(ObjectAttributes, IoStatusBlock,
+                                                    FileInformation, Length,
+                                                    FileInformationClass)
+             : ::NtQueryInformationByName(ObjectAttributes, IoStatusBlock,
+                                          FileInformation, Length,
+                                          FileInformationClass);
+}
+inline NTSTATUS callOrigNtSetInformationFile(
+    HANDLE FileHandle, PIO_STATUS_BLOCK IoStatusBlock, PVOID FileInformation,
+    ULONG Length, FILE_INFORMATION_CLASS FileInformationClass)
+{
+  return usvfs::orig_NtSetInformationFile
+             ? usvfs::orig_NtSetInformationFile(FileHandle, IoStatusBlock,
+                                                FileInformation, Length,
+                                                FileInformationClass)
+             : ::NtSetInformationFile(FileHandle, IoStatusBlock, FileInformation,
+                                      Length, FileInformationClass);
+}
+inline NTSTATUS callOrigNtDeleteFile(POBJECT_ATTRIBUTES ObjectAttributes)
+{
+  return usvfs::orig_NtDeleteFile ? usvfs::orig_NtDeleteFile(ObjectAttributes)
+                                  : ::NtDeleteFile(ObjectAttributes);
+}
+inline NTSTATUS callOrigNtOpenFile(PHANDLE FileHandle, ACCESS_MASK DesiredAccess,
+                                   POBJECT_ATTRIBUTES ObjectAttributes,
+                                   PIO_STATUS_BLOCK IoStatusBlock, ULONG ShareAccess,
+                                   ULONG OpenOptions)
+{
+  return usvfs::orig_NtOpenFile
+             ? usvfs::orig_NtOpenFile(FileHandle, DesiredAccess, ObjectAttributes,
+                                      IoStatusBlock, ShareAccess, OpenOptions)
+             : ::NtOpenFile(FileHandle, DesiredAccess, ObjectAttributes, IoStatusBlock,
+                            ShareAccess, OpenOptions);
+}
+inline NTSTATUS callOrigNtCreateFile(PHANDLE FileHandle, ACCESS_MASK DesiredAccess,
+                                     POBJECT_ATTRIBUTES ObjectAttributes,
+                                     PIO_STATUS_BLOCK IoStatusBlock,
+                                     PLARGE_INTEGER AllocationSize,
+                                     ULONG FileAttributes, ULONG ShareAccess,
+                                     ULONG CreateDisposition, ULONG CreateOptions,
+                                     PVOID EaBuffer, ULONG EaLength)
+{
+  return usvfs::orig_NtCreateFile
+             ? usvfs::orig_NtCreateFile(FileHandle, DesiredAccess, ObjectAttributes,
+                                        IoStatusBlock, AllocationSize, FileAttributes,
+                                        ShareAccess, CreateDisposition, CreateOptions,
+                                        EaBuffer, EaLength)
+             : ::NtCreateFile(FileHandle, DesiredAccess, ObjectAttributes,
+                              IoStatusBlock, AllocationSize, FileAttributes,
+                              ShareAccess, CreateDisposition, CreateOptions, EaBuffer,
+                              EaLength);
+}
+inline NTSTATUS callOrigNtClose(HANDLE Handle)
+{
+  return usvfs::orig_NtClose ? usvfs::orig_NtClose(Handle) : ::NtClose(Handle);
+}
+inline NTSTATUS callOrigNtTerminateProcess(HANDLE ProcessHandle, NTSTATUS ExitStatus)
+{
+  return usvfs::orig_NtTerminateProcess
+             ? usvfs::orig_NtTerminateProcess(ProcessHandle, ExitStatus)
+             : ::NtTerminateProcess(ProcessHandle, ExitStatus);
+}
+}  // namespace
 
 namespace ulog = usvfs::log;
 namespace ush  = usvfs::shared;
@@ -36,93 +198,38 @@ using usvfs::UnicodeString;
 #define FILE_OVERWRITE_IF 0x00000005
 #define FILE_MAXIMUM_DISPOSITION 0x00000005
 
-template <typename T>
-using unique_ptr_deleter = std::unique_ptr<T, void (*)(T*)>;
-
 class RedirectionInfo
 {
 public:
   UnicodeString path;
   bool redirected;
 
-  RedirectionInfo() {}
-  RedirectionInfo(UnicodeString path, bool redirected)
-      : path(path), redirected(redirected)
+  RedirectionInfo() = default;
+  RedirectionInfo(UnicodeString path, bool redirected) noexcept
+      : path(std::move(path)), redirected(redirected)
   {}
 };
 
-class HandleTracker
+UnicodeString CreateUnicodeString(const OBJECT_ATTRIBUTES* objectAttributes,
+                                  const usvfs::HandlePathTracker& handlePaths)
 {
-public:
-  using handle_type = HANDLE;
-  using info_type   = UnicodeString;
-
-  HandleTracker() { insert_current_directory(); }
-
-  info_type lookup(handle_type handle) const
-  {
-    if (valid_handle(handle)) {
-      std::shared_lock<std::shared_mutex> lock(m_mutex);
-      auto find = m_map.find(handle);
-      if (find != m_map.end())
-        return find->second;
-    }
-    return info_type();
-  }
-
-  void insert(handle_type handle, const info_type& info)
-  {
-    if (!valid_handle(handle))
-      return;
-    std::unique_lock<std::shared_mutex> lock(m_mutex);
-    m_map[handle] = info;
-  }
-
-  void erase(handle_type handle)
-  {
-    if (!valid_handle(handle))
-      return;
-    std::unique_lock<std::shared_mutex> lock(m_mutex);
-    m_map.erase(handle);
-  }
-
-private:
-  static bool valid_handle(handle_type handle)
-  {
-    return handle && handle != INVALID_HANDLE_VALUE;
-  }
-
-  void insert_current_directory()
-  {
-    ntdll_declarations_init();
-
-    UNICODE_STRING p{0};
-    RTL_RELATIVE_NAME r{0};
-    NTSTATUS status =
-        RtlDosPathNameToRelativeNtPathName_U_WithStatus(L"x", &p, nullptr, &r);
-    if (status >= 0) {
-      if (r.ContainingDirectory && p.Buffer) {
-        size_t len  = p.Length / sizeof(WCHAR);
-        size_t trim = strlen("\\x") + (p.Buffer[len - 1] ? 0 : 1);
-        if (len > trim)
-          insert(r.ContainingDirectory, info_type(p.Buffer, len - trim));
-      }
-      RtlReleaseRelativeName(&r);
-      if (p.Buffer)
-        HeapFree(GetProcessHeap(), 0, p.Buffer);
+  UnicodeString result;
+  if (objectAttributes != nullptr) {
+    result = handlePaths.lookup(objectAttributes->RootDirectory);
+    if (objectAttributes->ObjectName != nullptr) {
+      result.appendPath(objectAttributes->ObjectName);
     }
   }
-
-  mutable std::shared_mutex m_mutex;
-  std::unordered_map<handle_type, info_type> m_map;
-};
-
-HandleTracker ntdllHandleTracker;
+  return result;
+}
 
 UnicodeString CreateUnicodeString(const OBJECT_ATTRIBUTES* objectAttributes)
 {
-  UnicodeString result = ntdllHandleTracker.lookup(objectAttributes->RootDirectory);
-  if (objectAttributes->ObjectName != nullptr) {
+  if (auto* state = usvfs::HookContext::tryProcessState()) {
+    return CreateUnicodeString(objectAttributes, state->handlePaths());
+  }
+  UnicodeString result;
+  if (objectAttributes != nullptr && objectAttributes->ObjectName != nullptr) {
     result.appendPath(objectAttributes->ObjectName);
   }
   return result;
@@ -151,39 +258,62 @@ std::ostream& operator<<(std::ostream& os, POBJECT_ATTRIBUTES attr)
   return operator<<(os, *attr->ObjectName);
 }
 
+bool maybeRemapVirtualCwd(const usvfs::HookContext::ConstPtr& context,
+                          std::wstring_view dosPath, std::wstring& outVirtual)
+{
+  return context->processState().currentDirectory().isVirtualized() &&
+         context->processState().currentDirectory().remapPhysicalPrefixToVirtual(
+             dosPath, outVirtual);
+}
+
+bool maybeRemapVirtualCwd(usvfs::ProcessHookState* state, std::wstring_view dosPath,
+                          std::wstring& outVirtual)
+{
+  return state != nullptr && state->currentDirectory().isVirtualized() &&
+         state->currentDirectory().remapPhysicalPrefixToVirtual(dosPath, outVirtual);
+}
+
+bool isUntrackedRootDirectory(POBJECT_ATTRIBUTES objectAttributes)
+{
+  if (objectAttributes == nullptr || objectAttributes->RootDirectory == nullptr) {
+    return false;
+  }
+  auto* state = usvfs::HookContext::tryProcessState();
+  return state == nullptr ||
+         state->handlePaths().lookup(objectAttributes->RootDirectory).size() == 0;
+}
+
 RedirectionInfo applyReroute(const usvfs::HookContext::ConstPtr& context,
                              const usvfs::HookCallContext& callContext,
                              const UnicodeString& inPath)
 {
   RedirectionInfo result;
-  result.path       = inPath;
   result.redirected = false;
 
   if (callContext.active()) {
-    // see if the file exists in the redirection tree
-    std::string lookupPath = ush::string_cast<std::string>(
-        static_cast<LPCWSTR>(result.path) + 4, ush::CodePage::UTF8);
-    auto node = context->redirectionTable()->findNode(lookupPath.c_str());
-    // if so, replace the file name with the path to the mapped file
-    if ((node.get() != nullptr) &&
-        (!node->data().linkTarget.empty() || node->isDirectory())) {
-      std::wstring reroutePath;
+    const std::wstring_view rawView = inPath.view();
+    const bool verbatim             = usvfs::core::hasNtPrefix(rawView);
+    std::wstring_view stripped      = usvfs::core::stripNtPrefix(rawView);
+    if (!stripped.empty()) {
+      std::wstring canonical;
+      if (usvfs::core::needsLexicalCanonicalize(stripped, verbatim)) {
+        canonical = usvfs::core::canonicalizeLexical(stripped, verbatim);
+        stripped  = canonical;
+      }
 
-      if (node->data().linkTarget.length() > 0) {
-        reroutePath = ush::string_cast<std::wstring>(node->data().linkTarget.c_str(),
-                                                     ush::CodePage::UTF8);
-      } else {
-        reroutePath =
-            ush::string_cast<std::wstring>(node->path().c_str(), ush::CodePage::UTF8);
+      std::wstring remapped;
+      if (maybeRemapVirtualCwd(context, stripped, remapped)) {
+        stripped = remapped;
       }
-      if ((*reroutePath.rbegin() == L'\\') && (*lookupPath.rbegin() != '\\')) {
-        reroutePath.resize(reroutePath.size() - 1);
+
+      usvfs::TreeRedirectionStoreAdapter store(context->redirectionTable());
+      usvfs::MapTrackerDeleteAdapter deletes(context->processState().deleteTracker());
+      usvfs::core::VfsResolver resolver(store, deletes);
+      auto decision = resolver.resolveExisting(stripped, stripped);
+      if (decision.wasRerouted) {
+        result.path       = usvfs::core::ensureNtPrefix(decision.targetPath);
+        result.redirected = true;
       }
-      std::replace(reroutePath.begin(), reroutePath.end(), L'/', L'\\');
-      if (reroutePath[1] == L'\\')
-        reroutePath[1] = L'?';
-      result.path       = LR"(\??\)" + reroutePath;
-      result.redirected = true;
     }
   }
   return result;
@@ -192,57 +322,9 @@ RedirectionInfo applyReroute(const usvfs::HookContext::ConstPtr& context,
 RedirectionInfo applyReroute(const usvfs::CreateRerouter& rerouter)
 {
   RedirectionInfo result;
-  result.path       = rerouter.fileName();
   result.redirected = rerouter.wasRerouted();
-
-  std::wstring reroutePath(static_cast<LPCWSTR>(result.path));
-  std::replace(reroutePath.begin(), reroutePath.end(), L'/', L'\\');
-  if (reroutePath[1] == L'\\')
-    reroutePath[1] = L'?';
-  if (!((reroutePath[0] == L'\\') && (reroutePath[1] == L'?') &&
-        (reroutePath[2] == L'?') && (reroutePath[3] == L'\\'))) {
-    result.path = LR"(\??\)" + reroutePath;
-  }
-
-  return result;
-}
-
-struct FindCreateTarget
-{
-  usvfs::RedirectionTree::NodePtrT target;
-  void operator()(usvfs::RedirectionTree::NodePtrT node)
-  {
-    if (node->hasFlag(usvfs::shared::FLAG_CREATETARGET)) {
-      target = node;
-    }
-  }
-};
-
-std::pair<UnicodeString, UnicodeString>
-findCreateTarget(const usvfs::HookContext::ConstPtr& context,
-                 const UnicodeString& inPath)
-{
-  std::pair<UnicodeString, UnicodeString> result;
-  result.first  = inPath;
-  result.second = UnicodeString();
-
-  std::string lookupPath = ush::string_cast<std::string>(
-      static_cast<LPCWSTR>(result.first) + 4, ush::CodePage::UTF8);
-  FindCreateTarget visitor;
-  usvfs::RedirectionTree::VisitorFunction visitorWrapper =
-      [&](const usvfs::RedirectionTree::NodePtrT& node) {
-        visitor(node);
-      };
-  context->redirectionTable()->visitPath(lookupPath, visitorWrapper);
-  if (visitor.target.get() != nullptr) {
-    bfs::path relativePath =
-        ush::make_relative(visitor.target->path(), bfs::path(lookupPath));
-
-    bfs::path target(visitor.target->data().linkTarget.c_str());
-    target /= relativePath;
-
-    result.second = UnicodeString(target.wstring().c_str());
-    winapi::ex::wide::createPath(target.parent_path());
+  if (rerouter.fileName() != nullptr) {
+    result.path = usvfs::core::ensureNtPrefix(rerouter.fileName());
   }
   return result;
 }
@@ -252,12 +334,6 @@ RedirectionInfo applyReroute(const usvfs::HookContext::ConstPtr& context,
                              POBJECT_ATTRIBUTES inAttributes)
 {
   return applyReroute(context, callContext, CreateUnicodeString(inAttributes));
-}
-
-int NextDividableBy(int number, int divider)
-{
-  return static_cast<int>(
-      ceilf(static_cast<float>(number) / static_cast<float>(divider)) * divider);
 }
 
 // Something is trying to create a variety of files starting with "\Device\",
@@ -292,229 +368,380 @@ bool isDeviceFile(std::wstring_view name)
   }
 }
 
-NTSTATUS addNtSearchData(HANDLE hdl, PUNICODE_STRING FileName,
-                         const std::wstring& fakeName,
-                         FILE_INFORMATION_CLASS FileInformationClass, PVOID& buffer,
-                         ULONG& bufferSize, std::set<std::wstring>& foundFiles,
-                         HANDLE event, PIO_APC_ROUTINE apcRoutine, PVOID apcContext,
-                         BOOLEAN returnSingleEntry)
+inline std::string_view trimTrailingSlashUtf8(std::string_view p) noexcept
 {
-  NTSTATUS res = STATUS_NO_SUCH_FILE;
-  if (hdl != INVALID_HANDLE_VALUE) {
-    PVOID lastValidRecord = nullptr;
-    PVOID bufferInit      = buffer;
-    IO_STATUS_BLOCK status;
-    res = NtQueryDirectoryFile(hdl, event, apcRoutine, apcContext, &status, buffer,
-                               bufferSize, FileInformationClass, returnSingleEntry,
-                               FileName, FALSE);
-
-    if ((res != STATUS_SUCCESS) || (status.Information <= 0)) {
-      bufferSize = 0UL;
-    } else {
-      ULONG totalOffset = 0;
-      PVOID lastSkipPos = nullptr;
-
-      while (totalOffset < status.Information) {
-        ULONG offset;
-        std::wstring fileName;
-        GetFileInformationData(FileInformationClass, buffer, offset, fileName);
-        // in case this is a single-file search result and the specified
-        // filename differs from the file name found, replace it in the
-        // information structure
-        if ((totalOffset == 0) && (offset == 0) && (fakeName.length() > 0)) {
-          // if the fake name is larger than what is in the buffer and there is
-          // not enough room, that's a buffer overflow
-          if ((fakeName.length() > fileName.length()) &&
-              ((fakeName.length() - fileName.length()) >
-               (bufferSize - status.Information))) {
-            res = STATUS_BUFFER_OVERFLOW;
-            break;
-          }
-          // WARNING for the case where the fake name is longer this needs to
-          // move back all further results and update the offset first
-          SetFileInformationFileName(FileInformationClass, buffer, fakeName);
-          fileName = fakeName;
-        }
-        bool add = true;
-        if (fileName.length() > 0) {
-          auto insertRes = foundFiles.insert(ush::to_upper(fileName));
-          add = insertRes.second;  // add only if we didn't find this file before
-        }
-        if (!add) {
-          if (lastSkipPos == nullptr) {
-            lastSkipPos = buffer;
-          }
-        } else {
-          if (lastSkipPos != nullptr) {
-            memmove(lastSkipPos, buffer, status.Information - totalOffset);
-            ULONG delta = static_cast<ULONG>(ush::AddrDiff(buffer, lastSkipPos));
-            totalOffset -= delta;
-
-            buffer      = lastSkipPos;
-            lastSkipPos = nullptr;
-          }
-          lastValidRecord = buffer;
-        }
-
-        if (offset == 0) {
-          offset = static_cast<ULONG>(status.Information) - totalOffset;
-        }
-        buffer = ush::AddrAdd(buffer, offset);
-        totalOffset += offset;
-      }
-
-      if (lastSkipPos != nullptr) {
-        buffer     = lastSkipPos;
-        bufferSize = static_cast<ULONG>(ush::AddrDiff(buffer, bufferInit));
-        // null out the unused rest if there is some
-        memset(lastSkipPos, 0, status.Information - bufferSize);
-      } else {
-        bufferSize = static_cast<ULONG>(ush::AddrDiff(buffer, bufferInit));
-      }
-    }
-    if (lastValidRecord != nullptr) {
-      SetFileInformationOffset(FileInformationClass, lastValidRecord, 0);
-    }
+  while (p.size() > 3 && (p.back() == '\\' || p.back() == '/')) {
+    p.remove_suffix(1);
   }
-  return res;
+  return p;
 }
 
-DATA_ID(SearchInfo);
-
-struct Searches
+inline void splitParentAndLeafUtf8(std::string_view path, std::string_view& outParent,
+                                   std::string_view& outLeaf) noexcept
 {
-  struct Info
-  {
-    struct VirtualMatch
-    {
-      // full path to where the file/directory actually is
-      std::wstring realPath;
-      // virtual filename (only filename since it has to be within the searched
-      // directory)
-      // this is left empty when a folder with all its content is mapped to the
-      // search directory
-      std::wstring virtualName;
-    };
-
-    Info() : currentSearchHandle(INVALID_HANDLE_VALUE) {}
-    std::set<std::wstring> foundFiles;
-    HANDLE currentSearchHandle;
-    std::queue<VirtualMatch> virtualMatches;
-    UnicodeString searchPattern;
-    bool regularComplete{false};
-  };
-
-  Searches() = default;
-
-  // must provide a special copy constructor because boost::mutex is
-  // non-copyable
-  Searches(const Searches& reference) : info(reference.info) {}
-
-  Searches& operator=(const Searches&) = delete;
-
-  std::recursive_mutex queryMutex;
-
-  std::map<HANDLE, Info> info;
-};
+  const size_t sep = path.find_last_of("\\/");
+  if (sep == std::string_view::npos) {
+    outParent = ".";
+    outLeaf   = path;
+  } else if (sep == 2 && path.size() >= 3 && path[1] == ':') {
+    outParent = path.substr(0, 3);
+    outLeaf   = path.substr(3);
+  } else if (sep == 0) {
+    outParent = path.substr(0, 1);
+    outLeaf   = path.substr(1);
+  } else {
+    outParent = path.substr(0, sep);
+    outLeaf   = path.substr(sep + 1);
+  }
+}
 
 void gatherVirtualEntries(const UnicodeString& dirName,
                           const usvfs::RedirectionTreeContainer& redir,
-                          PUNICODE_STRING FileName, Searches::Info& info)
+                          PUNICODE_STRING FileName, std::wstring_view passthroughDir,
+                          usvfs::DirectorySearchInfo& info)
 {
-  LPCWSTR dirNameW = static_cast<LPCWSTR>(dirName);
-  // fix directory name. I'd love to know why microsoft sometimes uses "\??\" vs
-  // "\\?\"
-  if ((wcsncmp(dirNameW, LR"(\\?\)", 4) == 0) ||
-      (wcsncmp(dirNameW, LR"(\??\)", 4) == 0)) {
-    dirNameW += 4;
+  const std::wstring_view dirView = usvfs::core::stripNtPrefix(dirName.view());
+  usvfs::core::Utf8PathBuffer dirUtf8;
+  const std::string_view dirPathU8 = dirUtf8.assign(dirView);
+
+  std::string searchPattern = "*.*";
+  if (FileName != nullptr && FileName->Buffer != nullptr && FileName->Length > 0) {
+    const size_t wcharCount = FileName->Length / sizeof(WCHAR);
+    searchPattern =
+        ush::string_cast<std::string>(FileName->Buffer, ush::CodePage::UTF8, wcharCount);
   }
-  auto node = redir->findNode(boost::filesystem::path(dirNameW));
-  if (node.get() != nullptr) {
-    std::string searchPattern =
-        FileName != nullptr
-            ? ush::string_cast<std::string>(FileName->Buffer, ush::CodePage::UTF8)
-            : "*.*";
 
-    boost::replace_all(searchPattern, "\"", ".");
-
-    for (const auto& subNode : node->find(searchPattern)) {
-      if (((subNode->data().linkTarget.length() > 0) || subNode->isDirectory()) &&
-          !subNode->hasFlag(usvfs::shared::FLAG_DUMMY)) {
-        std::wstring vName =
-            ush::string_cast<std::wstring>(subNode->name(), ush::CodePage::UTF8);
-
-        Searches::Info::VirtualMatch m;
-        if (subNode->data().linkTarget.length() > 0) {
-          m = {ush::string_cast<std::wstring>(subNode->data().linkTarget.c_str(),
-                                              ush::CodePage::UTF8),
-               vName};
-        } else {
-          m = {ush::string_cast<std::wstring>(subNode->path().c_str(),
-                                              ush::CodePage::UTF8),
-               vName};
-        }
-
-        info.virtualMatches.push(m);
-        info.foundFiles.insert(ush::to_upper(vName));
-      }
+  std::string passthroughU8NoSlash;
+  std::string passthroughU8WithSlash;
+  if (!passthroughDir.empty()) {
+    usvfs::core::Utf8PathBuffer ptUtf8;
+    const std::string_view ptView = trimTrailingSlashUtf8(ptUtf8.assign(passthroughDir));
+    passthroughU8NoSlash.assign(ptView);
+    passthroughU8WithSlash.assign(ptView);
+    if (!passthroughU8WithSlash.empty() && passthroughU8WithSlash.back() != '\\' &&
+        passthroughU8WithSlash.back() != '/') {
+      passthroughU8WithSlash.push_back('\\');
     }
+  }
+
+  constexpr uint32_t kNoPrefix = usvfs::RedirectionTreeContainer::kNoPrefix;
+  std::vector<usvfs::PreSplitDirectoryEntry> entries;
+  std::string targetScratch;
+  bool foundDir = false;
+  redir.withReadLock([&]() {
+    entries.clear();
+    foundDir                 = false;
+    uint32_t matchedPrefixId = kNoPrefix;
+    uint32_t lastPrefixId    = kNoPrefix;
+    std::wstring lastParentDirW;
+
+    const usvfs::RedirectionTree* node = redir->findNodeRaw(dirPathU8);
+    if (node == nullptr) {
+      return;
+    }
+    foundDir = true;
+    node->forEachDirectChildMatchingRaw(
+        searchPattern, [&](const usvfs::RedirectionTree* subNode) {
+          const auto& data = subNode->data();
+          if ((!data.hasTarget() && !subNode->isDirectory()) ||
+              subNode->hasFlag(usvfs::shared::FLAG_DUMMY)) {
+            return;
+          }
+
+          const std::string_view vNameView = subNode->nameView();
+
+          // Case A: interned prefix leaf file (99.9% of USVFS virtual files).
+          if (data.linkTarget.empty() && data.prefixIndex != kNoPrefix) {
+            const uint32_t pidx = data.prefixIndex;
+            if (!passthroughU8WithSlash.empty()) {
+              if (pidx == matchedPrefixId) {
+                return;
+              }
+              const std::string_view pfx = redir.prefixAt(pidx);
+              if (usvfs::shared::utf8CompareCaseInsensitive(pfx,
+                                                            passthroughU8WithSlash) == 0) {
+                matchedPrefixId = pidx;
+                return;
+              }
+            }
+
+            if (pidx != lastPrefixId) {
+              lastParentDirW = usvfs::core::utf8ToUtf16(
+                  trimTrailingSlashUtf8(redir.prefixAt(pidx)));
+              lastPrefixId = pidx;
+            }
+            std::wstring leafW = usvfs::core::utf8ToUtf16(vNameView);
+            entries.push_back({lastParentDirW, leafW, leafW});
+            return;
+          }
+
+          // Case B: explicit linkTarget or directory node without prefix.
+          std::string targetFallback;
+          std::string_view resolvedTarget =
+              usvfs::resolveTargetUtf8(redir, *subNode, targetScratch);
+          if (resolvedTarget.empty()) {
+            targetFallback = subNode->path().string();
+            resolvedTarget = targetFallback;
+          }
+          resolvedTarget = trimTrailingSlashUtf8(resolvedTarget);
+
+          std::string_view parentU8;
+          std::string_view leafU8;
+          splitParentAndLeafUtf8(resolvedTarget, parentU8, leafU8);
+
+          if (!passthroughU8NoSlash.empty() &&
+              usvfs::shared::utf8CompareCaseInsensitive(parentU8,
+                                                        passthroughU8NoSlash) == 0 &&
+              leafU8 == vNameView) {
+            return;
+          }
+
+          entries.push_back({usvfs::core::utf8ToUtf16(parentU8),
+                             usvfs::core::utf8ToUtf16(leafU8),
+                             usvfs::core::utf8ToUtf16(vNameView)});
+        });
+  });
+  if (!foundDir) {
+    return;
+  }
+  if (!entries.empty()) {
+    const bool isSelective =
+        !(searchPattern.empty() || searchPattern == "*" || searchPattern == "*.*");
+    info.enumerator.setPreSplitEntries(std::move(entries),
+                                       /*shadowVirtualNames=*/true, isSelective);
   }
 }
 
-/**
- * @brief insert a virtual entry into the search result
- * @param FileInformation
- * @param FileInformationClass
- * @param info
- * @param realPath path were the actual file resides
- * @param virtualName virtual file name (without path). will often be the same
- *        as the name component of realpath
- * @param ReturnSingleEntry
- * @param dataRead
- * @return true if a virtual result was added, false if the search handle in the
- *         info object yields no more results
- */
-bool addVirtualSearchResult(PVOID& FileInformation,
-                            FILE_INFORMATION_CLASS FileInformationClass,
-                            Searches::Info& info, const std::wstring& realPath,
-                            const std::wstring& virtualName, BOOLEAN ReturnSingleEntry,
-                            ULONG& dataRead)
+HANDLE openDirectoryViaOrigNtOpenFile(const std::wstring& dirPath)
 {
-  // this opens a search in the real location, then copies the information about
-  // files we care about (the ones being mapped) to the result we intend to
-  // return
-  bfs::path fullPath(realPath);
-  if (fullPath.filename().wstring() == L".") {
-    fullPath = fullPath.parent_path();
+  UnicodeString ntPath = usvfs::core::ensureNtPrefix(dirPath);
+  OBJECT_ATTRIBUTES oa{};
+  oa.Length        = sizeof(oa);
+  oa.RootDirectory = nullptr;
+  oa.ObjectName    = static_cast<PUNICODE_STRING>(ntPath);
+  oa.Attributes    = OBJ_CASE_INSENSITIVE;
+  IO_STATUS_BLOCK iosb{};
+  HANDLE dirHandle = INVALID_HANDLE_VALUE;
+  const NTSTATUS st = callOrigNtOpenFile(
+      &dirHandle, FILE_LIST_DIRECTORY | SYNCHRONIZE, &oa, &iosb,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+      FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT);
+  return (st >= 0 && dirHandle != nullptr) ? dirHandle : INVALID_HANDLE_VALUE;
+}
+
+void closeDirectoryViaOrigNtClose(HANDLE dirHandle)
+{
+  if (dirHandle != nullptr && dirHandle != INVALID_HANDLE_VALUE) {
+    callOrigNtClose(dirHandle);
   }
-  if (info.currentSearchHandle == INVALID_HANDLE_VALUE) {
-    std::wstring dirName = fullPath.parent_path().wstring();
-    if (dirName.length() >= MAX_PATH && !ush::startswith(dirName.c_str(), LR"(\\?\)"))
-      dirName = LR"(\\?\)" + dirName;
-    info.currentSearchHandle =
-        CreateFileW(dirName.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                    nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-  }
-  std::wstring fileName =
-      ush::string_cast<std::wstring>(fullPath.filename().string(), ush::CodePage::UTF8);
-  NTSTATUS subRes = addNtSearchData(
-      info.currentSearchHandle,
-      (fileName != L".") ? static_cast<PUNICODE_STRING>(UnicodeString(fileName.c_str()))
-                         : nullptr,
-      virtualName, FileInformationClass, FileInformation, dataRead, info.foundFiles,
-      nullptr, nullptr, nullptr, ReturnSingleEntry);
-  if (subRes == STATUS_SUCCESS) {
-    return true;
-  } else {
-    // STATUS_NO_MORE_FILES merely means the search ended, everything else is an
-    // error message. Either way, the search here is finished and we should
-    // resume in the next mapped directory
-    if (subRes != STATUS_NO_MORE_FILES) {
-      spdlog::get("hooks")->warn("error reported listing files in {0}: {1:x}",
-                                 fullPath.string(), static_cast<uint32_t>(subRes));
-    }
+}
+
+bool lookupVfsIsDirectory(const usvfs::HookContext::ConstPtr& context,
+                          std::wstring_view dosPath)
+{
+  if (dosPath.empty()) {
     return false;
   }
+  usvfs::core::Utf8PathBuffer utf8Buf;
+  const std::string_view utf8 = utf8Buf.assign(dosPath);
+  bool isDir                  = false;
+  context->redirectionTable().withReadLock([&]() {
+    isDir = false;
+    const usvfs::RedirectionTree* node =
+        context->redirectionTable()->findNodeRaw(utf8);
+    isDir = (node != nullptr && node->isDirectory());
+  });
+  return isDir;
+}
+
+NTSTATUS queryDirectoryCommon(HANDLE FileHandle, HANDLE Event,
+                              PIO_APC_ROUTINE ApcRoutine, PVOID ApcContext,
+                              PIO_STATUS_BLOCK IoStatusBlock, PVOID FileInformation,
+                              ULONG Length, FILE_INFORMATION_CLASS FileInformationClass,
+                              BOOLEAN ReturnSingleEntry, BOOLEAN RestartScan,
+                              ULONG QueryFlags, PUNICODE_STRING FileName, bool isEx,
+                              const char* funcName)
+{
+  std::shared_ptr<usvfs::DirectorySearchInfo> info;
+  bool firstSearch = false;
+
+  {  // scope to limit context lifetime
+    usvfs::HookContext::ConstPtr context = READ_CONTEXT();
+    auto& state                          = context->processState();
+    info = state.directorySearches().getOrCreate(FileHandle, RestartScan != FALSE,
+                                                   firstSearch);
+  }
+
+  std::lock_guard<std::mutex> infoLock(info->mutex);
+
+  const bool isRestart = (RestartScan != FALSE) && !firstSearch;
+  if (firstSearch || isRestart) {
+    usvfs::HookContext::ConstPtr context = READ_CONTEXT();
+    auto& state                          = context->processState();
+
+    // Update saved pattern only when caller supplied one; on RestartScan with
+    // FileName == nullptr, preserve the previous searchPattern.
+    if (FileName != nullptr && FileName->Buffer != nullptr && FileName->Length > 0) {
+      info->searchPattern =
+          UnicodeString(FileName->Buffer, FileName->Length / sizeof(WCHAR));
+    }
+
+    if (firstSearch) {
+      info->enumerator.setIoCallbacks(
+          [](HANDLE dirHandle, PVOID buffer, ULONG bufferSize,
+             FILE_INFORMATION_CLASS infoClass, BOOLEAN returnSingleEntry,
+             PUNICODE_STRING fileName, BOOLEAN restartScan, ULONG_PTR& bytesReturned) {
+            IO_STATUS_BLOCK iosb = {};
+            const NTSTATUS status = callOrigNtQueryDirectoryFile(
+                dirHandle, nullptr, nullptr, nullptr, &iosb, buffer, bufferSize,
+                infoClass, returnSingleEntry, fileName, restartScan);
+            bytesReturned = iosb.Information;
+            return status;
+          },
+          &openDirectoryViaOrigNtOpenFile, &closeDirectoryViaOrigNtClose);
+    } else {
+      info->enumerator.reset();
+      info->regularComplete = false;
+    }
+
+    UnicodeString searchPath;
+    std::wstring_view passthroughDir;
+    std::wstring passthroughOwned;
+    if (auto mappedSearch = state.searchHandles().lookup(FileHandle)) {
+      searchPath = UnicodeString(mappedSearch->virtualPath.c_str());
+      if (info->realDirHandle == INVALID_HANDLE_VALUE) {
+        // Open directly via orig NtOpenFile to avoid Win32 prefix mismatch and
+        // hook re-entry.
+        info->realDirHandle = openDirectoryViaOrigNtOpenFile(mappedSearch->virtualPath);
+      }
+      if (info->realDirHandle == INVALID_HANDLE_VALUE &&
+          !mappedSearch->redirectedPath.empty()) {
+        passthroughOwned = std::move(mappedSearch->redirectedPath);
+        passthroughDir   = usvfs::core::stripNtPrefix(passthroughOwned);
+        while (passthroughDir.size() > 3 &&
+               (passthroughDir.back() == L'\\' || passthroughDir.back() == L'/')) {
+          passthroughDir.remove_suffix(1);
+        }
+      }
+    } else {
+      searchPath = state.handlePaths().lookup(FileHandle);
+    }
+
+    PUNICODE_STRING effectivePattern =
+        (FileName != nullptr)
+            ? FileName
+            : (info->searchPattern.size() > 0
+                   ? static_cast<PUNICODE_STRING>(info->searchPattern)
+                   : nullptr);
+    gatherVirtualEntries(searchPath, context->redirectionTable(), effectivePattern,
+                         passthroughDir, *info);
+
+    if (!passthroughDir.empty()) {
+      const auto skipSuffixesU8 = context->skipFileSuffixes();
+      const auto skipDirsU8     = context->skipDirectories();
+      if (!skipSuffixesU8.empty() || !skipDirsU8.empty()) {
+        std::vector<std::wstring> skipSuffixesW;
+        skipSuffixesW.reserve(skipSuffixesU8.size());
+        for (const auto& s : skipSuffixesU8) {
+          skipSuffixesW.push_back(usvfs::core::utf8ToUtf16(s));
+        }
+        std::vector<std::wstring> skipDirsW;
+        skipDirsW.reserve(skipDirsU8.size());
+        for (const auto& d : skipDirsU8) {
+          skipDirsW.push_back(usvfs::core::utf8ToUtf16(d));
+        }
+        info->enumerator.setSkipFilters(std::move(skipSuffixesW),
+                                        std::move(skipDirsW));
+      }
+    }
+  }
+
+  // Phase 1: stream real directory entries, skipping duplicates and shadowed names.
+  BOOLEAN curRestart = RestartScan;
+  ULONG curFlags     = QueryFlags;
+  while (!info->regularComplete) {
+    const HANDLE handle =
+        info->realDirHandle != INVALID_HANDLE_VALUE ? info->realDirHandle : FileHandle;
+    IO_STATUS_BLOCK iosb = {};
+    const NTSTATUS subRes =
+        (isEx && handle == FileHandle)
+            ? callOrigNtQueryDirectoryFileEx(handle, Event, ApcRoutine, ApcContext,
+                                             &iosb, FileInformation, Length,
+                                             FileInformationClass, curFlags, FileName)
+            : callOrigNtQueryDirectoryFile(handle, Event, ApcRoutine, ApcContext, &iosb,
+                                           FileInformation, Length,
+                                           FileInformationClass, ReturnSingleEntry,
+                                           FileName, curRestart);
+    curRestart = FALSE;
+    curFlags &= ~SL_RESTART_SCAN;
+
+    if (subRes == STATUS_SUCCESS && iosb.Information > 0) {
+      if (!info->enumerator.hasPendingEntries() &&
+          !info->enumerator.hasShadowedFiles() &&
+          !info->enumerator.hasSkipFilters()) {
+        IoStatusBlock->Status      = STATUS_SUCCESS;
+        IoStatusBlock->Information = iosb.Information;
+        return STATUS_SUCCESS;
+      }
+      const ULONG compacted = info->enumerator.filterAndCompactRealBuffer(
+          FileInformation, static_cast<ULONG>(iosb.Information), FileInformationClass);
+      if (compacted > 0) {
+        IoStatusBlock->Status      = STATUS_SUCCESS;
+        IoStatusBlock->Information = compacted;
+        return STATUS_SUCCESS;
+      }
+      // Entire batch was shadowed/duplicate; advance to the next real batch.
+      continue;
+    }
+
+    if (subRes == STATUS_BUFFER_OVERFLOW || subRes == STATUS_INFO_LENGTH_MISMATCH) {
+      IoStatusBlock->Status      = subRes;
+      IoStatusBlock->Information = iosb.Information;
+      return subRes;
+    }
+
+    info->regularComplete = true;
+    if (info->realDirHandle != INVALID_HANDLE_VALUE) {
+      callOrigNtClose(info->realDirHandle);
+      info->realDirHandle = INVALID_HANDLE_VALUE;
+    }
+  }
+
+  // Phase 2: batch-pack virtual directory entries with cached parent handle reuse.
+  usvfs::FileInformationBufferWriter writer(FileInformation, Length,
+                                            FileInformationClass);
+  NTSTATUS res       = info->enumerator.fillBuffer(writer, ReturnSingleEntry != FALSE);
+  ULONG bytesWritten = 0;
+  if (res == STATUS_SUCCESS) {
+    bytesWritten = writer.bytesWritten();
+    if (Event != nullptr) {
+      ::SetEvent(Event);
+    }
+  } else if (res == STATUS_NO_MORE_FILES) {
+    res = firstSearch ? STATUS_NO_SUCH_FILE : STATUS_NO_MORE_FILES;
+  }
+
+  IoStatusBlock->Status      = res;
+  IoStatusBlock->Information = bytesWritten;
+
+  if (usvfs::log::isHooksDebugEnabled()) {
+    const size_t numVirtualFiles = info->enumerator.pendingCount();
+    if (numVirtualFiles > 0) {
+      usvfs::log::CallLogger logger(funcName);
+      logger
+          .addParam("path", usvfs::HookContext::tryProcessState()
+                                ? usvfs::HookContext::tryProcessState()
+                                      ->handlePaths()
+                                      .lookup(FileHandle)
+                                : UnicodeString())
+          .PARAM(FileInformationClass)
+          .PARAM(FileName)
+          .PARAM(numVirtualFiles)
+          .PARAMWRAP(res);
+    }
+  }
+
+  return res;
 }
 
 NTSTATUS WINAPI usvfs::hook_NtQueryDirectoryFile(
@@ -523,153 +750,19 @@ NTSTATUS WINAPI usvfs::hook_NtQueryDirectoryFile(
     FILE_INFORMATION_CLASS FileInformationClass, BOOLEAN ReturnSingleEntry,
     PUNICODE_STRING FileName, BOOLEAN RestartScan)
 {
-  PreserveGetLastError ntFunctionsDoNotChangeGetLastError;
-
-  // this is quite messy...
-  // first, this will gather the virtual locations mapping to the iterated one
-  // then we return results from the real location, skipping those that exist
-  //   in the virtual locations, as those take precedence
-  // finally the virtual results are returned, adding each result to a skip
-  //   list, so they don't get added twice
-  //
-  // if we don't add the regular files first, "." and ".." wouldn't be in the
-  //   first search result of wildcard searches which may confuse the caller
-  NTSTATUS res = STATUS_NO_MORE_FILES;
-  HOOK_START_GROUP(MutExHookGroup::FIND_FILES)
-  if (!callContext.active()) {
-    return ::NtQueryDirectoryFile(
+  auto bypass = [&]() {
+    return callOrigNtQueryDirectoryFile(
         FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock, FileInformation,
         Length, FileInformationClass, ReturnSingleEntry, FileName, RestartScan);
-  }
+  };
 
-  //  std::unique_lock<std::recursive_mutex> queryLock;
-  std::map<HANDLE, Searches::Info>::iterator infoIter;
-  bool firstSearch = false;
-
-  {  // scope to limit context lifetime
-    HookContext::ConstPtr context = READ_CONTEXT();
-    Searches& activeSearches      = context->customData<Searches>(SearchInfo);
-    //    queryLock = std::unique_lock<std::recursive_mutex>(activeSearches.queryMutex);
-
-    if (RestartScan) {
-      auto iter = activeSearches.info.find(FileHandle);
-      if (iter != activeSearches.info.end()) {
-        activeSearches.info.erase(iter);
-      }
-    }
-
-    // see if we already have a running search
-    infoIter    = activeSearches.info.find(FileHandle);
-    firstSearch = (infoIter == activeSearches.info.end());
-  }
-
-  if (firstSearch) {
-    HookContext::Ptr context = WRITE_CONTEXT();
-    Searches& activeSearches = context->customData<Searches>(SearchInfo);
-    // tradeoff time: we store this search status even if no virtual results
-    // were found. This causes a little extra cost here and in NtClose every
-    // time a non-virtual dir is being searched. However if we don't,
-    // whenever NtQueryDirectoryFile is called another time on the same handle,
-    // this (expensive) block would be run again.
-    infoIter =
-        activeSearches.info.insert(std::make_pair(FileHandle, Searches::Info())).first;
-    infoIter->second.searchPattern.appendPath(FileName);
-
-    SearchHandleMap& searchMap = context->customData<SearchHandleMap>(SearchHandles);
-    SearchHandleMap::iterator iter = searchMap.find(FileHandle);
-
-    UnicodeString searchPath;
-    if (iter != searchMap.end()) {
-      searchPath                           = UnicodeString(iter->second.c_str());
-      infoIter->second.currentSearchHandle = CreateFileW(
-          iter->second.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
-          nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-    } else {
-      searchPath = ntdllHandleTracker.lookup(FileHandle);
-    }
-    gatherVirtualEntries(searchPath, context->redirectionTable(), FileName,
-                         infoIter->second);
-  }
-
-  ULONG dataRead               = Length;
-  PVOID FileInformationCurrent = FileInformation;
-
-  // add regular search results, skipping those files we have in a virtual
-  // location
-  bool moreRegular  = !infoIter->second.regularComplete;
-  bool dataReturned = false;
-  while (moreRegular && !dataReturned) {
-    dataRead = Length;
-
-    HANDLE handle = infoIter->second.currentSearchHandle;
-    if (handle == INVALID_HANDLE_VALUE) {
-      handle = FileHandle;
-    }
-    NTSTATUS subRes = addNtSearchData(
-        handle, FileName, L"", FileInformationClass, FileInformationCurrent, dataRead,
-        infoIter->second.foundFiles, Event, ApcRoutine, ApcContext, ReturnSingleEntry);
-    moreRegular = subRes == STATUS_SUCCESS;
-    if (moreRegular) {
-      dataReturned = dataRead != 0;
-    } else {
-      infoIter->second.regularComplete = true;
-      infoIter->second.foundFiles.clear();
-      if (infoIter->second.currentSearchHandle != INVALID_HANDLE_VALUE) {
-        ::CloseHandle(infoIter->second.currentSearchHandle);
-        infoIter->second.currentSearchHandle = INVALID_HANDLE_VALUE;
-      }
-    }
-  }
-  if (!moreRegular) {
-    // add virtual results
-    while (!dataReturned && infoIter->second.virtualMatches.size() > 0) {
-      auto match = infoIter->second.virtualMatches.front();
-      if (match.realPath.size() != 0) {
-        dataRead = Length;
-        if (addVirtualSearchResult(FileInformationCurrent, FileInformationClass,
-                                   infoIter->second, match.realPath, match.virtualName,
-                                   ReturnSingleEntry, dataRead)) {
-          // a positive result here means the call returned data and there may
-          // be further objects to be retrieved by repeating the call
-          dataReturned = true;
-        } else {
-          // proceed to next search handle
-
-          // TODO: doesn't append search results from more than one redirection
-          // per call. This is bad for performance but otherwise we'd need to
-          // re-write the offsets between information objects
-          infoIter->second.virtualMatches.pop();
-          CloseHandle(infoIter->second.currentSearchHandle);
-          infoIter->second.currentSearchHandle = INVALID_HANDLE_VALUE;
-        }
-      }
-    }
-  }
-
-  if (!dataReturned) {
-    if (firstSearch) {
-      res = STATUS_NO_SUCH_FILE;
-    } else {
-      res = STATUS_NO_MORE_FILES;
-    }
-  } else {
-    res = STATUS_SUCCESS;
-  }
-  IoStatusBlock->Status      = res;
-  IoStatusBlock->Information = dataRead;
-
-  size_t numVirtualFiles = infoIter->second.virtualMatches.size();
-  if ((numVirtualFiles > 0)) {
-    LOG_CALL()
-        .addParam("path", ntdllHandleTracker.lookup(FileHandle))
-        .PARAM(FileInformationClass)
-        .PARAM(FileName)
-        .PARAM(numVirtualFiles)
-        .PARAMWRAP(res);
-  }
-
-  HOOK_END
-  return res;
+  return executeNtHook<MutExHookGroup::FIND_FILES, HookId::NtQueryDirectoryFile>(
+      __MYFUNC__, bypass, [&](HookCallContext&) -> NTSTATUS {
+        return queryDirectoryCommon(FileHandle, Event, ApcRoutine, ApcContext,
+                                    IoStatusBlock, FileInformation, Length,
+                                    FileInformationClass, ReturnSingleEntry,
+                                    RestartScan, 0, FileName, false, __MYFUNC__);
+      });
 }
 
 NTSTATUS WINAPI usvfs::hook_NtQueryDirectoryFileEx(
@@ -678,662 +771,1129 @@ NTSTATUS WINAPI usvfs::hook_NtQueryDirectoryFileEx(
     FILE_INFORMATION_CLASS FileInformationClass, ULONG QueryFlags,
     PUNICODE_STRING FileName)
 {
-  PreserveGetLastError ntFunctionsDoNotChangeGetLastError;
-  NTSTATUS res = STATUS_NO_MORE_FILES;
+  auto bypass = [&]() {
+    return callOrigNtQueryDirectoryFileEx(FileHandle, Event, ApcRoutine, ApcContext,
+                                          IoStatusBlock, FileInformation, Length,
+                                          FileInformationClass, QueryFlags, FileName);
+  };
 
-  // this is quite messy...
-  // first, this will gather the virtual locations mapping to the iterated one
-  // then we return results from the real location, skipping those that exist
-  //   in the virtual locations, as those take precedence
-  // finally the virtual results are returned, adding each result to a skip
-  //   list, so they don't get added twice
-  //
-  // if we don't add the regular files first, "." and ".." wouldn't be in the
-  //   first search result of wildcard searches which may confuse the caller
-  HOOK_START_GROUP(MutExHookGroup::FIND_FILES)
-  if (!callContext.active()) {
-    return ::NtQueryDirectoryFileEx(FileHandle, Event, ApcRoutine, ApcContext,
-                                    IoStatusBlock, FileInformation, Length,
-                                    FileInformationClass, QueryFlags, FileName);
-  }
-
-  //  std::unique_lock<std::recursive_mutex> queryLock;
-  std::map<HANDLE, Searches::Info>::iterator infoIter;
-  bool firstSearch = false;
-
-  {  // scope to limit context lifetime
-    HookContext::ConstPtr context = READ_CONTEXT();
-    Searches& activeSearches      = context->customData<Searches>(SearchInfo);
-    //    queryLock = std::unique_lock<std::recursive_mutex>(activeSearches.queryMutex);
-
-    if (QueryFlags & SL_RESTART_SCAN) {
-      auto iter = activeSearches.info.find(FileHandle);
-      if (iter != activeSearches.info.end()) {
-        activeSearches.info.erase(iter);
-      }
-    }
-
-    // see if we already have a running search
-    infoIter    = activeSearches.info.find(FileHandle);
-    firstSearch = (infoIter == activeSearches.info.end());
-  }
-
-  if (firstSearch) {
-    HookContext::Ptr context = WRITE_CONTEXT();
-    Searches& activeSearches = context->customData<Searches>(SearchInfo);
-    // tradeoff time: we store this search status even if no virtual results
-    // were found. This causes a little extra cost here and in NtClose every
-    // time a non-virtual dir is being searched. However if we don't,
-    // whenever NtQueryDirectoryFile is called another time on the same handle,
-    // this (expensive) block would be run again.
-    infoIter =
-        activeSearches.info.insert(std::make_pair(FileHandle, Searches::Info())).first;
-    infoIter->second.searchPattern.appendPath(FileName);
-
-    SearchHandleMap& searchMap = context->customData<SearchHandleMap>(SearchHandles);
-    SearchHandleMap::iterator iter = searchMap.find(FileHandle);
-
-    UnicodeString searchPath;
-    if (iter != searchMap.end()) {
-      searchPath                           = UnicodeString(iter->second.c_str());
-      infoIter->second.currentSearchHandle = CreateFileW(
-          iter->second.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
-          nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-    } else {
-      searchPath = ntdllHandleTracker.lookup(FileHandle);
-    }
-    gatherVirtualEntries(searchPath, context->redirectionTable(), FileName,
-                         infoIter->second);
-  }
-
-  ULONG dataRead               = Length;
-  PVOID FileInformationCurrent = FileInformation;
-
-  // add regular search results, skipping those files we have in a virtual
-  // location
-  bool moreRegular  = !infoIter->second.regularComplete;
-  bool dataReturned = false;
-  while (moreRegular && !dataReturned) {
-    dataRead = Length;
-
-    HANDLE handle = infoIter->second.currentSearchHandle;
-    if (handle == INVALID_HANDLE_VALUE) {
-      handle = FileHandle;
-    }
-    NTSTATUS subRes = addNtSearchData(handle, FileName, L"", FileInformationClass,
-                                      FileInformationCurrent, dataRead,
-                                      infoIter->second.foundFiles, Event, ApcRoutine,
-                                      ApcContext, QueryFlags & SL_RETURN_SINGLE_ENTRY);
-    moreRegular     = subRes == STATUS_SUCCESS;
-    if (moreRegular) {
-      dataReturned = dataRead != 0;
-    } else {
-      infoIter->second.regularComplete = true;
-      infoIter->second.foundFiles.clear();
-      if (infoIter->second.currentSearchHandle != INVALID_HANDLE_VALUE) {
-        ::CloseHandle(infoIter->second.currentSearchHandle);
-        infoIter->second.currentSearchHandle = INVALID_HANDLE_VALUE;
-      }
-    }
-  }
-  if (!moreRegular) {
-    // add virtual results
-    while (!dataReturned && infoIter->second.virtualMatches.size() > 0) {
-      auto match = infoIter->second.virtualMatches.front();
-      if (match.realPath.size() != 0) {
-        dataRead = Length;
-        if (addVirtualSearchResult(FileInformationCurrent, FileInformationClass,
-                                   infoIter->second, match.realPath, match.virtualName,
-                                   QueryFlags & SL_RETURN_SINGLE_ENTRY, dataRead)) {
-          // a positive result here means the call returned data and there may
-          // be further objects to be retrieved by repeating the call
-          dataReturned = true;
-        } else {
-          // proceed to next search handle
-
-          // TODO: doesn't append search results from more than one redirection
-          // per call. This is bad for performance but otherwise we'd need to
-          // re-write the offsets between information objects
-          infoIter->second.virtualMatches.pop();
-          CloseHandle(infoIter->second.currentSearchHandle);
-          infoIter->second.currentSearchHandle = INVALID_HANDLE_VALUE;
-        }
-      }
-    }
-  }
-
-  if (!dataReturned) {
-    if (firstSearch) {
-      res = STATUS_NO_SUCH_FILE;
-    } else {
-      res = STATUS_NO_MORE_FILES;
-    }
-  } else {
-    res = STATUS_SUCCESS;
-  }
-  IoStatusBlock->Status      = res;
-  IoStatusBlock->Information = dataRead;
-
-  size_t numVirtualFiles = infoIter->second.virtualMatches.size();
-  if ((numVirtualFiles > 0)) {
-    LOG_CALL()
-        .addParam("path", ntdllHandleTracker.lookup(FileHandle))
-        .PARAM(FileInformationClass)
-        .PARAM(FileName)
-        .PARAM(QueryFlags)
-        .PARAM(numVirtualFiles)
-        .PARAMWRAP(res);
-  }
-
-  HOOK_END
-  return res;
+  return executeNtHook<MutExHookGroup::FIND_FILES, HookId::NtQueryDirectoryFileEx>(
+      __MYFUNC__, bypass, [&](HookCallContext&) -> NTSTATUS {
+        return queryDirectoryCommon(
+            FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock, FileInformation,
+            Length, FileInformationClass,
+            (QueryFlags & SL_RETURN_SINGLE_ENTRY) != 0,
+            (QueryFlags & SL_RESTART_SCAN) != 0, QueryFlags, FileName, true,
+            __MYFUNC__);
+      });
 }
+
+namespace
+{
+// Converts \??\X:\rest or \??\UNC\server\share\rest (or \\?\...) into the NT
+// kernel device object name format returned by NtQueryObject(ObjectNameInformation).
+bool resolveNtObjectDevicePath(std::wstring_view ntPath, std::wstring& outDevicePath)
+{
+  if (!usvfs::core::hasNtPrefix(ntPath)) {
+    return false;
+  }
+  const std::wstring_view body = ntPath.substr(4);
+  if (body.size() >= 4 &&
+      usvfs::core::startsWithIgnoreCase<wchar_t>(body, LR"(UNC\)")) {
+    outDevicePath = LR"(\Device\Mup\)";
+    outDevicePath.append(body.substr(4));
+    return true;
+  }
+  if (body.size() >= 3 &&
+      ((body[0] >= L'A' && body[0] <= L'Z') || (body[0] >= L'a' && body[0] <= L'z')) &&
+      body[1] == L':' && (body[2] == L'\\' || body[2] == L'/')) {
+    WCHAR dosDrive[3] = {body[0], L':', L'\0'};
+    WCHAR deviceName[MAX_PATH]{};
+    if (::QueryDosDeviceW(dosDrive, deviceName, ARRAYSIZE(deviceName)) != 0) {
+      outDevicePath.assign(deviceName);
+      outDevicePath.push_back(L'\\');
+      outDevicePath.append(body.substr(3));
+      return true;
+    }
+  }
+  return false;
+}
+
+// Extracts the FileNameInformation slice from \??\X:\rest (-> \rest) or
+// \??\UNC\server\share\rest (-> \server\share\rest).
+std::wstring_view ntFileNameInfoSlice(std::wstring_view ntPath) noexcept
+{
+  if (!usvfs::core::hasNtPrefix(ntPath)) {
+    return {};
+  }
+  const std::wstring_view body = ntPath.substr(4);
+  if (body.size() >= 4 &&
+      usvfs::core::startsWithIgnoreCase<wchar_t>(body, LR"(UNC\)")) {
+    return body.substr(3);
+  }
+  if (body.size() >= 3 &&
+      ((body[0] >= L'A' && body[0] <= L'Z') || (body[0] >= L'a' && body[0] <= L'z')) &&
+      body[1] == L':' && (body[2] == L'\\' || body[2] == L'/')) {
+    return body.substr(2);
+  }
+  return {};
+}
+}  // namespace
 
 DLLEXPORT NTSTATUS WINAPI usvfs::hook_NtQueryObject(
     HANDLE Handle, OBJECT_INFORMATION_CLASS ObjectInformationClass,
     PVOID ObjectInformation, ULONG ObjectInformationLength, PULONG ReturnLength)
 {
-  NTSTATUS res = STATUS_SUCCESS;
+  return executeNtHook<MutExHookGroup::FILE_ATTRIBUTES, HookId::NtQueryObject>(
+      __MYFUNC__,
+      [&]() {
+        return callOrigNtQueryObject(Handle, ObjectInformationClass, ObjectInformation,
+                                     ObjectInformationLength, ReturnLength);
+      },
+      [&](HookCallContext& callContext) -> NTSTATUS {
+        PRE_REALCALL
+        NTSTATUS res = callOrigNtQueryObject(Handle, ObjectInformationClass,
+                                             ObjectInformation, ObjectInformationLength,
+                                             ReturnLength);
+        POST_REALCALL
 
-  HOOK_START_GROUP(MutExHookGroup::FILE_ATTRIBUTES)
-  if (!callContext.active()) {
-    return ::NtQueryObject(Handle, ObjectInformationClass, ObjectInformation,
-                           ObjectInformationLength, ReturnLength);
-  }
+        if ((res == STATUS_SUCCESS || res == STATUS_BUFFER_OVERFLOW ||
+             (res == STATUS_INFO_LENGTH_MISMATCH && ReturnLength)) &&
+            (ObjectInformationClass == ObjectNameInformation)) {
+          auto context           = READ_CONTEXT();
+          const auto trackerInfo = context->processState().handlePaths().lookup(Handle);
+          const auto redir       = applyReroute(context, callContext, trackerInfo);
 
-  PRE_REALCALL
-  res = ::NtQueryObject(Handle, ObjectInformationClass, ObjectInformation,
-                        ObjectInformationLength, ReturnLength);
-  POST_REALCALL
+          OBJECT_NAME_INFORMATION* info =
+              reinterpret_cast<OBJECT_NAME_INFORMATION*>(ObjectInformation);
 
-  // we handle both SUCCESS and BUFFER_OVERFLOW since the fixed name might be
-  // smaller than the original one
-  //
-  // we only handle STATUS_INFO_LENGTH_MISMATCH if ReturnLength is not NULL since
-  // this is only returned if the length is too small to hold the structure itself
-  // (regardless of the name), in which case, we need to compute our own ReturnLength
-  //
-  if ((res == STATUS_SUCCESS || res == STATUS_BUFFER_OVERFLOW ||
-       (res == STATUS_INFO_LENGTH_MISMATCH && ReturnLength)) &&
-      (ObjectInformationClass == ObjectNameInformation)) {
-    const auto trackerInfo = ntdllHandleTracker.lookup(Handle);
-    const auto redir       = applyReroute(READ_CONTEXT(), callContext, trackerInfo);
+          if (redir.redirected) {
+            std::wstring devicePath;
+            if (resolveNtObjectDevicePath(trackerInfo.view(), devicePath)) {
+              const auto requiredLength =
+                  sizeof(OBJECT_NAME_INFORMATION) + devicePath.size() * 2 + 2;
+              if (ReturnLength != nullptr) {
+                *ReturnLength = static_cast<ULONG>(requiredLength);
+              }
 
-    OBJECT_NAME_INFORMATION* info =
-        reinterpret_cast<OBJECT_NAME_INFORMATION*>(ObjectInformation);
+              if (ObjectInformation == nullptr ||
+                  ObjectInformationLength < requiredLength) {
+                if (res != STATUS_INFO_LENGTH_MISMATCH) {
+                  res = STATUS_BUFFER_OVERFLOW;
+                }
+              } else {
+                const USHORT unicodeBufferLength = static_cast<USHORT>(std::min(
+                    static_cast<unsigned long long>(std::numeric_limits<USHORT>::max()),
+                    static_cast<unsigned long long>(ObjectInformationLength -
+                                                    sizeof(OBJECT_NAME_INFORMATION))));
+                LPWSTR unicodeBuffer =
+                    reinterpret_cast<LPWSTR>(static_cast<LPSTR>(ObjectInformation) +
+                                             sizeof(OBJECT_NAME_INFORMATION));
 
-    if (redir.redirected) {
-      // https://learn.microsoft.com/en-us/windows/win32/fileio/displaying-volume-paths
-      //
+                wmemcpy_s(unicodeBuffer, unicodeBufferLength / sizeof(WCHAR),
+                          devicePath.data(), devicePath.size());
+                unicodeBuffer[devicePath.size()] = L'\0';
 
-      // TODO: is that always true?
-      // path should start with \??\X: - we need to replace this by device name
-      //
-      WCHAR deviceName[MAX_PATH];
-      std::wstring buffer(static_cast<LPCWSTR>(trackerInfo));
-      buffer[6] = L'\0';
+                info->Name.Buffer        = unicodeBuffer;
+                info->Name.Length        = static_cast<USHORT>(devicePath.size() * 2);
+                info->Name.MaximumLength = unicodeBufferLength;
 
-      QueryDosDeviceW(buffer.data() + 4, deviceName, ARRAYSIZE(deviceName));
+                res = STATUS_SUCCESS;
+              }
+            }
+          }
 
-      buffer = std::wstring(deviceName) + L'\\' +
-               std::wstring(buffer.data() + 7, buffer.size() - 7);
+          if (usvfs::log::isHooksDebugEnabled()) {
+            usvfs::log::CallLogger logger(__MYFUNC__);
+            logger.PARAMWRAP(res)
+                .PARAM(ObjectInformationLength)
+                .addParam("return_length", ReturnLength ? *ReturnLength : -1)
+                .addParam("tracker_path", trackerInfo)
+                .PARAM(ObjectInformationClass)
+                .PARAM(redir.redirected)
+                .PARAM(redir.path);
 
-      // the name is put in the buffer AFTER the struct, so the required size if
-      // sizeof(OBJECT_NAME_INFORMATION) + the number of bytes for the name + 2 bytes
-      // for a wide null character
-      const auto requiredLength =
-          sizeof(OBJECT_NAME_INFORMATION) + buffer.size() * 2 + 2;
-      if (ObjectInformationLength < requiredLength) {
-        // if the status was info length mismatch, we keep it, we are just going to
-        // update *ReturnLength
-        if (res != STATUS_INFO_LENGTH_MISMATCH) {
-          res = STATUS_BUFFER_OVERFLOW;
+            if (res == STATUS_SUCCESS && info != nullptr) {
+              logger.addParam("name_info", info->Name);
+            } else {
+              logger.addParam("name_info", "");
+            }
+          }
         }
 
-        if (ReturnLength) {
-          *ReturnLength = static_cast<ULONG>(requiredLength);
-        }
-      } else {
-        // put the unicode buffer at the end of the object
-        const USHORT unicodeBufferLength = static_cast<USHORT>(std::min(
-            static_cast<unsigned long long>(std::numeric_limits<USHORT>::max()),
-            static_cast<unsigned long long>(ObjectInformationLength -
-                                            sizeof(OBJECT_NAME_INFORMATION))));
-        LPWSTR unicodeBuffer             = reinterpret_cast<LPWSTR>(
-            static_cast<LPSTR>(ObjectInformation) + sizeof(OBJECT_NAME_INFORMATION));
-
-        // copy the path into the buffer
-        wmemcpy_s(unicodeBuffer, unicodeBufferLength, buffer.data(), buffer.size());
-
-        // set the null character
-        unicodeBuffer[buffer.size()] = L'\0';
-
-        // update the actual unicode string
-        info->Name.Buffer        = unicodeBuffer;
-        info->Name.Length        = static_cast<USHORT>(buffer.size() * 2);
-        info->Name.MaximumLength = unicodeBufferLength;
-
-        res = STATUS_SUCCESS;
-      }
-    }
-
-    auto logger = usvfs::log::CallLogger(__MYFUNC__)
-                      .PARAMWRAP(res)
-                      .PARAM(ObjectInformationLength)
-                      .addParam("return_length", ReturnLength ? *ReturnLength : -1)
-                      .addParam("tracker_path", trackerInfo)
-                      .PARAM(ObjectInformationClass)
-                      .PARAM(redir.redirected)
-                      .PARAM(redir.path);
-
-    if (res == STATUS_SUCCESS) {
-      logger.addParam("name_info", info->Name);
-    } else {
-      logger.addParam("name_info", "");
-    }
-  }
-
-  HOOK_END
-  return res;
+        return res;
+      });
 }
 
 DLLEXPORT NTSTATUS WINAPI usvfs::hook_NtQueryInformationFile(
     HANDLE FileHandle, PIO_STATUS_BLOCK IoStatusBlock, PVOID FileInformation,
     ULONG Length, FILE_INFORMATION_CLASS FileInformationClass)
 {
-  NTSTATUS res = STATUS_SUCCESS;
+  return executeNtHook<MutExHookGroup::FILE_ATTRIBUTES, HookId::NtQueryInformationFile>(
+      __MYFUNC__,
+      [&]() {
+        return callOrigNtQueryInformationFile(FileHandle, IoStatusBlock,
+                                              FileInformation, Length,
+                                              FileInformationClass);
+      },
+      [&](HookCallContext& callContext) -> NTSTATUS {
+        PRE_REALCALL
+        NTSTATUS res = callOrigNtQueryInformationFile(
+            FileHandle, IoStatusBlock, FileInformation, Length, FileInformationClass);
+        POST_REALCALL
 
-  HOOK_START_GROUP(MutExHookGroup::FILE_ATTRIBUTES)
-  if (!callContext.active()) {
-    return ::NtQueryInformationFile(FileHandle, IoStatusBlock, FileInformation, Length,
-                                    FileInformationClass);
-  }
+        if (((res == STATUS_SUCCESS || res == STATUS_BUFFER_OVERFLOW) &&
+             (FileInformationClass == FileNameInformation ||
+              FileInformationClass == FileNormalizedNameInformation)) ||
+            (res == STATUS_SUCCESS && FileInformationClass == FileAllInformation)) {
+          auto context = READ_CONTEXT();
+          const auto trackerInfo =
+              context->processState().handlePaths().lookup(FileHandle);
+          const auto redir = applyReroute(context, callContext, trackerInfo);
 
-  PRE_REALCALL
-  res = ::NtQueryInformationFile(FileHandle, IoStatusBlock, FileInformation, Length,
-                                 FileInformationClass);
-  POST_REALCALL
+          ULONG prefixStructLength;
+          FILE_NAME_INFORMATION* info;
+          if (FileInformationClass == FileAllInformation) {
+            info = &reinterpret_cast<FILE_ALL_INFORMATION*>(FileInformation)
+                        ->NameInformation;
+            prefixStructLength =
+                static_cast<ULONG>(offsetof(FILE_ALL_INFORMATION, NameInformation) +
+                                   offsetof(FILE_NAME_INFORMATION, FileName));
+          } else {
+            info = reinterpret_cast<FILE_NAME_INFORMATION*>(FileInformation);
+            prefixStructLength =
+                static_cast<ULONG>(offsetof(FILE_NAME_INFORMATION, FileName));
+          }
 
-  // we handle both SUCCESS and BUFFER_OVERFLOW since the fixed name might be
-  // smaller than the original one
-  //
-  // we do not handle STATUS_INFO_LENGTH_MISMATCH because this is only returned if
-  // the length is too small to old the structure itself (regardless of the name)
-  //
-  // TODO: currently, this does not handle STATUS_BUFFER_OVERLOW for ALL information
-  // because most of the structures would need to be manually filled, which is very
-  // complicated - this should not pose huge issue
-  //
-  if (((res == STATUS_SUCCESS || res == STATUS_BUFFER_OVERFLOW) &&
-       (FileInformationClass == FileNameInformation ||
-        FileInformationClass == FileNormalizedNameInformation)) ||
-      (res == STATUS_SUCCESS && FileInformationClass == FileAllInformation)) {
+          const std::wstring_view fileSlice = ntFileNameInfoSlice(trackerInfo.view());
+          if (redir.redirected && FileInformation != nullptr && !fileSlice.empty()) {
+            const size_t nameChars         = fileSlice.size();
+            const size_t requiredNameBytes = nameChars * sizeof(WCHAR);
+            const size_t requiredLength    = prefixStructLength + requiredNameBytes;
+            LPCWSTR filenameFixed          = fileSlice.data();
 
-    const auto trackerInfo = ntdllHandleTracker.lookup(FileHandle);
-    const auto redir       = applyReroute(READ_CONTEXT(), callContext, trackerInfo);
+            if (Length < requiredLength) {
+              res = STATUS_BUFFER_OVERFLOW;
+              if (Length >= prefixStructLength) {
+                info->FileNameLength = static_cast<ULONG>(requiredNameBytes);
+                const size_t availBytes =
+                    (static_cast<size_t>(Length) - prefixStructLength) & ~size_t{1};
+                const size_t copyBytes = std::min(requiredNameBytes, availBytes);
+                if (copyBytes > 0) {
+                  std::memcpy(info->FileName, filenameFixed, copyBytes);
+                }
+                if (IoStatusBlock != nullptr) {
+                  IoStatusBlock->Status      = STATUS_BUFFER_OVERFLOW;
+                  IoStatusBlock->Information =
+                      static_cast<ULONG_PTR>(prefixStructLength + copyBytes);
+                }
+              }
+            } else {
+              info->FileNameLength = static_cast<ULONG>(requiredNameBytes);
+              std::memcpy(info->FileName, filenameFixed, requiredNameBytes);
+              res = STATUS_SUCCESS;
 
-    // TODO: difference between FileNameInformation and FileNormalizedNameInformation
+              if (IoStatusBlock != nullptr) {
+                IoStatusBlock->Status      = STATUS_SUCCESS;
+                IoStatusBlock->Information = static_cast<ULONG_PTR>(requiredLength);
+              }
+            }
+          }
 
-    // maximum length in bytes - the required length is
-    // - for ALL, 100 + the number of bytes in the name (not account for null character)
-    // - for NAME, 4 + the number of bytes in the name (not accounting for null
-    // character)
-    //
-    // it is close to the sizeof the structure + the number of bytes in the name, except
-    // for the alignment that gives us a bit more space
-    //
-    ULONG prefixStructLength;
-    FILE_NAME_INFORMATION* info;
-    if (FileInformationClass == FileAllInformation) {
-      info = &reinterpret_cast<FILE_ALL_INFORMATION*>(FileInformation)->NameInformation;
-      prefixStructLength = sizeof(FILE_ALL_INFORMATION) - 4;
+          LOG_CALL()
+              .PARAMWRAP(res)
+              .addParam("tracker_path", trackerInfo)
+              .PARAM(FileInformationClass)
+              .PARAM(redir.redirected)
+              .PARAM(redir.path)
+              .addParam("name_info",
+                        res == STATUS_SUCCESS
+                            ? std::wstring{info->FileName,
+                                           info->FileNameLength / sizeof(WCHAR)}
+                            : std::wstring{});
+        }
+
+        return res;
+      });
+}
+
+// Stack-allocated OBJECT_ATTRIBUTES override (eliminates heap `new OBJECT_ATTRIBUTES`).
+struct AdjustedObjectAttributes
+{
+  OBJECT_ATTRIBUTES storage{};
+  POBJECT_ATTRIBUTES ptr{nullptr};
+
+  AdjustedObjectAttributes(RedirectionInfo& redirInfo,
+                           POBJECT_ATTRIBUTES attributeTemplate) noexcept
+  {
+    if (redirInfo.redirected) {
+      storage               = *attributeTemplate;
+      storage.RootDirectory = nullptr;
+      storage.ObjectName    = static_cast<PUNICODE_STRING>(redirInfo.path);
+      ptr                   = &storage;
     } else {
-      info               = reinterpret_cast<FILE_NAME_INFORMATION*>(FileInformation);
-      prefixStructLength = sizeof(FILE_NAME_INFORMATION) - 4;
+      ptr = attributeTemplate;
     }
-
-    if (redir.redirected) {
-      auto requiredLength = prefixStructLength + 2 * (trackerInfo.size() - 6);
-      if (Length < requiredLength) {
-        res = STATUS_BUFFER_OVERFLOW;
-      } else {
-        // strip the \??\X: prefix (X being the drive name)
-        LPCWSTR filenameFixed = static_cast<LPCWSTR>(trackerInfo) + 6;
-
-        // not using SetInfoFilename because the length is not set and we do not need to
-        // 0-out the memory here
-        info->FileNameLength = static_cast<ULONG>((trackerInfo.size() - 6) * 2);
-        wmemcpy(info->FileName, filenameFixed, trackerInfo.size() - 6);
-        res = STATUS_SUCCESS;
-
-        // update status block, Information is the number of bytes written, basically
-        // the required length
-        IoStatusBlock->Status      = STATUS_SUCCESS;
-        IoStatusBlock->Information = static_cast<ULONG_PTR>(requiredLength);
-      }
-    }
-
-    LOG_CALL()
-        .PARAMWRAP(res)
-        .addParam("tracker_path", trackerInfo)
-        .PARAM(FileInformationClass)
-        .PARAM(redir.redirected)
-        .PARAM(redir.path)
-        .addParam("name_info", res == STATUS_SUCCESS
-                                   ? std::wstring{info->FileName,
-                                                  info->FileNameLength / sizeof(WCHAR)}
-                                   : std::wstring{});
   }
 
-  HOOK_END
+  POBJECT_ATTRIBUTES get() const noexcept { return ptr; }
+};
+
+#ifndef STATUS_OBJECT_NAME_NOT_FOUND
+#define STATUS_OBJECT_NAME_NOT_FOUND ((NTSTATUS)0xC0000034L)
+#endif
+#ifndef STATUS_OBJECT_PATH_NOT_FOUND
+#define STATUS_OBJECT_PATH_NOT_FOUND ((NTSTATUS)0xC000003AL)
+#endif
+
+namespace
+{
+inline std::wstring_view ntParentPathOf(std::wstring_view dosPath) noexcept
+{
+  if (dosPath.size() >= 2 && dosPath.size() <= 3 && dosPath[1] == L':') {
+    return {};
+  }
+  while (dosPath.size() > 3 &&
+         (dosPath.back() == L'\\' || dosPath.back() == L'/')) {
+    dosPath.remove_suffix(1);
+  }
+  const size_t sep = dosPath.find_last_of(L"\\/");
+  if (sep == std::wstring_view::npos) {
+    return {};
+  }
+  if (sep == 2 && dosPath.size() >= 3 && dosPath[1] == L':') {
+    return dosPath.substr(0, 3);
+  }
+  return dosPath.substr(0, sep);
+}
+
+// Converts STATUS_OBJECT_PATH_NOT_FOUND -> STATUS_OBJECT_NAME_NOT_FOUND when the
+// real or virtual parent directory exists, so GetFileAttributes[Ex][A/W] and
+// GetFileInformationByName natively return ERROR_FILE_NOT_FOUND without Win32 hooks.
+NTSTATUS fixObjectPathNotFound(NTSTATUS res,
+                               const usvfs::HookContext::ConstPtr& readCtx,
+                               const usvfs::HookCallContext& callContext,
+                               const UnicodeString& inPath, bool wasRedirected)
+{
+  if (res != STATUS_OBJECT_PATH_NOT_FOUND) {
+    return res;
+  }
+  std::wstring_view dosPath = usvfs::core::stripNtPrefix(inPath.view());
+  std::wstring canonicalDos;
+  if (usvfs::core::needsLexicalCanonicalize(dosPath)) {
+    canonicalDos = usvfs::core::canonicalizeLexical(dosPath);
+    dosPath      = canonicalDos;
+  }
+  std::wstring remappedDos;
+  if (maybeRemapVirtualCwd(readCtx, dosPath, remappedDos)) {
+    dosPath = remappedDos;
+  }
+  const std::wstring_view parent = ntParentPathOf(dosPath);
+  if (parent.empty()) {
+    return res;
+  }
+
+  auto realParentIsDir = [](std::wstring_view p) -> bool {
+    UnicodeString ntParent = usvfs::core::ensureNtPrefix(p);
+    OBJECT_ATTRIBUTES oa{};
+    oa.Length     = sizeof(oa);
+    oa.ObjectName = static_cast<PUNICODE_STRING>(ntParent);
+    oa.Attributes = OBJ_CASE_INSENSITIVE;
+    FILE_BASIC_INFORMATION fbi{};
+    const NTSTATUS st = callOrigNtQueryAttributesFile(&oa, &fbi);
+    return st >= 0 && (fbi.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+  };
+
+  if (wasRedirected && realParentIsDir(parent)) {
+    return STATUS_OBJECT_NAME_NOT_FOUND;
+  }
+
+  const std::wstring parentStr(parent);
+  const std::wstring canonicalParent = usvfs::core::canonicalizeLexical(parentStr);
+  usvfs::RerouteW rerouteParent      = usvfs::RerouteW::createCanonical(
+      readCtx, callContext, parentStr, canonicalParent);
+  if (rerouteParent.wasRerouted() && realParentIsDir(rerouteParent.fileName())) {
+    return STATUS_OBJECT_NAME_NOT_FOUND;
+  }
   return res;
 }
-
-unique_ptr_deleter<OBJECT_ATTRIBUTES>
-makeObjectAttributes(RedirectionInfo& redirInfo, POBJECT_ATTRIBUTES attributeTemplate)
-{
-  if (redirInfo.redirected) {
-    unique_ptr_deleter<OBJECT_ATTRIBUTES> result(new OBJECT_ATTRIBUTES,
-                                                 [](OBJECT_ATTRIBUTES* ptr) {
-                                                   delete ptr;
-                                                 });
-    memcpy(result.get(), attributeTemplate, sizeof(OBJECT_ATTRIBUTES));
-    result->RootDirectory = nullptr;
-    result->ObjectName    = static_cast<PUNICODE_STRING>(redirInfo.path);
-    return result;
-  } else {
-    // just reuse the template with a dummy deleter
-    return unique_ptr_deleter<OBJECT_ATTRIBUTES>(attributeTemplate,
-                                                 [](OBJECT_ATTRIBUTES*) {});
-  }
-}
+}  // namespace
 
 DLLEXPORT NTSTATUS WINAPI usvfs::hook_NtQueryInformationByName(
     POBJECT_ATTRIBUTES ObjectAttributes, PIO_STATUS_BLOCK IoStatusBlock,
     PVOID FileInformation, ULONG Length, FILE_INFORMATION_CLASS FileInformationClass)
 {
-  NTSTATUS res = STATUS_SUCCESS;
+  return executeNtHook<MutExHookGroup::FILE_ATTRIBUTES,
+                       HookId::NtQueryInformationByName>(
+      __MYFUNC__,
+      [&]() {
+        return callOrigNtQueryInformationByName(ObjectAttributes, IoStatusBlock,
+                                                FileInformation, Length,
+                                                FileInformationClass);
+      },
+      [&](HookCallContext& callContext) -> NTSTATUS {
+        if (isUntrackedRootDirectory(ObjectAttributes)) {
+          return callOrigNtQueryInformationByName(ObjectAttributes, IoStatusBlock,
+                                                  FileInformation, Length,
+                                                  FileInformationClass);
+        }
+        const UnicodeString inPath = CreateUnicodeString(ObjectAttributes);
+        auto readCtx               = READ_CONTEXT();
+        RedirectionInfo redir      = applyReroute(readCtx, callContext, inPath);
 
-  HOOK_START_GROUP(MutExHookGroup::FILE_ATTRIBUTES)
+        NTSTATUS res = STATUS_SUCCESS;
+        if (redir.redirected) {
+          AdjustedObjectAttributes newObjectAttributes(redir, ObjectAttributes);
 
-  if (!callContext.active()) {
-    res = ::NtQueryInformationByName(ObjectAttributes, IoStatusBlock, FileInformation,
-                                     Length, FileInformationClass);
-    callContext.updateLastError();
-    return res;
-  }
+          PRE_REALCALL
+          res = callOrigNtQueryInformationByName(
+              newObjectAttributes.get(), IoStatusBlock, FileInformation, Length,
+              FileInformationClass);
+          POST_REALCALL
 
-  RedirectionInfo redir =
-      applyReroute(READ_CONTEXT(), callContext, CreateUnicodeString(ObjectAttributes));
+          res = fixObjectPathNotFound(res, readCtx, callContext, inPath, true);
 
-  if (redir.redirected) {
-    auto newObjectAttributes = makeObjectAttributes(redir, ObjectAttributes);
+          LOG_CALL()
+              .PARAMWRAP(res)
+              .addParam("input_path", *ObjectAttributes->ObjectName)
+              .addParam("reroute_path", redir.path);
+        } else {
+          PRE_REALCALL
+          res = callOrigNtQueryInformationByName(ObjectAttributes, IoStatusBlock,
+                                                 FileInformation, Length,
+                                                 FileInformationClass);
+          POST_REALCALL
 
-    PRE_REALCALL
-    res = ::NtQueryInformationByName(newObjectAttributes.get(), IoStatusBlock,
-                                     FileInformation, Length, FileInformationClass);
-    POST_REALCALL
+          res = fixObjectPathNotFound(res, readCtx, callContext, inPath, false);
+        }
 
-    LOG_CALL()
-        .PARAMWRAP(res)
-        .addParam("input_path", *ObjectAttributes->ObjectName)
-        .addParam("reroute_path", redir.path);
-  } else {
-    PRE_REALCALL
-    res = ::NtQueryInformationByName(ObjectAttributes, IoStatusBlock, FileInformation,
-                                     Length, FileInformationClass);
-    POST_REALCALL
-  }
-
-  HOOK_END
-  return res;
+        return res;
+      });
 }
+
+DLLEXPORT NTSTATUS WINAPI usvfs::hook_NtSetInformationFile(
+    HANDLE FileHandle, PIO_STATUS_BLOCK IoStatusBlock, PVOID FileInformation,
+    ULONG Length, FILE_INFORMATION_CLASS FileInformationClass)
+{
+  auto bypass = [&]() {
+    return callOrigNtSetInformationFile(FileHandle, IoStatusBlock, FileInformation,
+                                        Length, FileInformationClass);
+  };
+
+  if (FileInformation == nullptr) {
+    return bypass();
+  }
+
+  const bool isDisposition = (FileInformationClass == FileDispositionInformation ||
+                              FileInformationClass == FileDispositionInformationEx);
+  const bool isRename      = (FileInformationClass == FileRenameInformation ||
+                              FileInformationClass == FileRenameInformationEx);
+
+  if (!isDisposition && !isRename) {
+    return bypass();
+  }
+
+  auto queryHandleIsDirectory = [&](HANDLE handle, bool& outIsDir) -> bool {
+    FILE_STANDARD_INFORMATION stdInfo{};
+    IO_STATUS_BLOCK iosb{};
+    const NTSTATUS qRes = callOrigNtQueryInformationFile(
+        handle, &iosb, &stdInfo, sizeof(stdInfo), FileStandardInformation);
+    if (qRes >= 0) {
+      outIsDir = (stdInfo.Directory != FALSE);
+      return true;
+    }
+    return false;
+  };
+
+  if (isDisposition) {
+    return executeNtHook<MutExHookGroup::DELETE_FILE, HookId::NtSetInformationFile>(
+        __MYFUNC__, bypass, [&](HookCallContext& callContext) -> NTSTATUS {
+          bool requestingDelete = false;
+          bool posixDelete      = false;
+          if (FileInformationClass == FileDispositionInformation &&
+              Length >= sizeof(FILE_DISPOSITION_INFORMATION)) {
+            requestingDelete =
+                reinterpret_cast<const FILE_DISPOSITION_INFORMATION*>(FileInformation)
+                    ->DeleteFile != FALSE;
+          } else if (FileInformationClass == FileDispositionInformationEx &&
+                     Length >= sizeof(FILE_DISPOSITION_INFORMATION_EX)) {
+            const ULONG flags =
+                reinterpret_cast<const FILE_DISPOSITION_INFORMATION_EX*>(
+                    FileInformation)
+                    ->Flags;
+            requestingDelete = (flags & FILE_DISPOSITION_DELETE) != 0;
+            posixDelete      = (flags & FILE_DISPOSITION_POSIX_SEMANTICS) != 0;
+          }
+
+          bool isDir       = false;
+          bool haveIsDir   = false;
+          if (requestingDelete && posixDelete) {
+            haveIsDir = queryHandleIsDirectory(FileHandle, isDir);
+          }
+
+          PRE_REALCALL
+          NTSTATUS res = bypass();
+          POST_REALCALL
+
+          if (res >= 0) {
+            if (!requestingDelete) {
+              // Cancel any deferred delete on this handle (non-POSIX un-delete).
+              READ_CONTEXT()->processState().handlePaths().markPendingDelete(FileHandle,
+                                                                             false);
+            } else if (posixDelete) {
+              // POSIX semantics unlink immediately; update the VFS tree now.
+              // Scope readCtx tightly so the shared SRWLOCK is released BEFORE
+              // acquiring WRITE_CONTEXT() (exclusive SRWLOCK) on the same thread.
+              std::wstring dosPath;
+              RerouteW reroute;
+              {
+                auto readCtx = READ_CONTEXT();
+                readCtx->processState().handlePaths().markPendingDelete(FileHandle,
+                                                                        false);
+                const UnicodeString virtPath =
+                    readCtx->processState().handlePaths().lookup(FileHandle);
+                if (virtPath.size() > 0) {
+                  dosPath.assign(usvfs::core::stripNtPrefix(virtPath.view()));
+                  if (!dosPath.empty()) {
+                    std::wstring remapped;
+                    if (maybeRemapVirtualCwd(readCtx, dosPath, remapped)) {
+                      dosPath = std::move(remapped);
+                    }
+                    if (!haveIsDir) {
+                      isDir = lookupVfsIsDirectory(readCtx, dosPath);
+                    }
+                    reroute = RerouteW::create(readCtx, callContext, dosPath.c_str());
+                  }
+                }
+              }
+              if (!dosPath.empty()) {
+                reroute.removeMapping(WRITE_CONTEXT(), isDir);
+                if (reroute.wasRerouted()) {
+                  LOG_CALL()
+                      .PARAM(dosPath)
+                      .PARAM(reroute.fileName())
+                      .PARAM(FileInformationClass)
+                      .PARAMWRAP(res);
+                }
+              }
+            } else {
+              // Standard/non-POSIX disposition: defer VFS removal until NtClose
+              // succeeds so DeleteFile=TRUE followed by DeleteFile=FALSE works.
+              READ_CONTEXT()->processState().handlePaths().markPendingDelete(FileHandle,
+                                                                             true);
+            }
+          }
+
+          return res;
+        });
+  }
+
+  // FileRenameInformation / FileRenameInformationEx
+  return executeNtHook<MutExHookGroup::SHELL_FILEOP, HookId::NtSetInformationFile>(
+      __MYFUNC__, bypass, [&](HookCallContext& callContext) -> NTSTATUS {
+        constexpr size_t kRenameHeaderSize =
+            offsetof(FILE_RENAME_INFORMATION_EX, FileName);
+        if (Length < kRenameHeaderSize) {
+          return bypass();
+        }
+
+        const auto* renameInfo =
+            reinterpret_cast<const FILE_RENAME_INFORMATION_EX*>(FileInformation);
+        if (static_cast<size_t>(renameInfo->FileNameLength) >
+                static_cast<size_t>(Length) - kRenameHeaderSize ||
+            renameInfo->FileNameLength > std::numeric_limits<USHORT>::max()) {
+          return bypass();
+        }
+
+        UnicodeString srcNtPath;
+        UnicodeString destNtPath;
+        {
+          auto readContext       = READ_CONTEXT();
+          srcNtPath              = readContext->processState().handlePaths().lookup(FileHandle);
+          const size_t nameChars = renameInfo->FileNameLength / sizeof(WCHAR);
+          std::wstring_view rawName(renameInfo->FileName, nameChars);
+
+          if (renameInfo->RootDirectory != nullptr) {
+            destNtPath = readContext->processState().handlePaths().lookup(
+                renameInfo->RootDirectory);
+            // Strip leading backslash(es) when appending to a RootDirectory path so
+            // we never form a malformed double-rooted path.
+            while (!rawName.empty() &&
+                   (rawName.front() == L'\\' || rawName.front() == L'/')) {
+              rawName.remove_prefix(1);
+            }
+          } else if (!rawName.empty() &&
+                     rawName.find_first_of(L"\\/:") == std::wstring_view::npos &&
+                     srcNtPath.size() > 0) {
+            // Leaf-only relative rename: anchor against source handle's parent dir
+            // instead of letting rerouteNew use GetCurrentDirectoryW().
+            const std::wstring_view srcView = srcNtPath.view();
+            const size_t sep                = srcView.find_last_of(L"\\/");
+            if (sep != std::wstring_view::npos) {
+              destNtPath = UnicodeString(srcView.data(), sep);
+            }
+          }
+
+          if (!rawName.empty()) {
+            UNICODE_STRING rel{};
+            rel.Buffer        = const_cast<PWSTR>(rawName.data());
+            rel.Length        = static_cast<USHORT>(rawName.size() * sizeof(WCHAR));
+            rel.MaximumLength = rel.Length;
+            destNtPath.appendPath(&rel);
+          }
+        }
+
+        const std::wstring destDosPath(
+            usvfs::core::stripNtPrefix(destNtPath.view()));
+        if (destDosPath.empty()) {
+          return bypass();
+        }
+
+        const bool replaceIfExists =
+            (FileInformationClass == FileRenameInformationEx)
+                ? ((renameInfo->Flags & FILE_RENAME_REPLACE_IF_EXISTS) != 0)
+                : (renameInfo->ReplaceIfExists != FALSE);
+
+        bool isDir = false;
+        if (!queryHandleIsDirectory(FileHandle, isDir) && srcNtPath.size() > 0) {
+          isDir = lookupVfsIsDirectory(READ_CONTEXT(),
+                                       usvfs::core::stripNtPrefix(srcNtPath.view()));
+        }
+
+        CreateRerouter writeReroute;
+        const bool callOriginal = writeReroute.rerouteNew(
+            READ_CONTEXT(), callContext, destDosPath.c_str(), replaceIfExists,
+            "hook_NtSetInformationFile");
+        if (!callOriginal) {
+          const DWORD err = callContext.lastError();
+          const NTSTATUS failStatus =
+              (err == ERROR_FILE_EXISTS || err == ERROR_ALREADY_EXISTS)
+                  ? STATUS_OBJECT_NAME_COLLISION
+                  : STATUS_ACCESS_DENIED;
+          if (IoStatusBlock != nullptr) {
+            IoStatusBlock->Status      = failStatus;
+            IoStatusBlock->Information = 0;
+          }
+          return failStatus;
+        }
+
+        NTSTATUS res = STATUS_SUCCESS;
+        std::vector<uint8_t> rewrittenBuf;
+        PVOID infoToPass = FileInformation;
+        ULONG lenToPass  = Length;
+        if (writeReroute.wasRerouted() && writeReroute.fileName() != nullptr) {
+          const UnicodeString reroutedNtPath =
+              usvfs::core::ensureNtPrefix(writeReroute.fileName());
+          const size_t newNameBytes = reroutedNtPath.size() * sizeof(WCHAR);
+          rewrittenBuf.resize(kRenameHeaderSize + newNameBytes);
+          std::memcpy(rewrittenBuf.data(), renameInfo, kRenameHeaderSize);
+          auto* newInfo           = reinterpret_cast<FILE_RENAME_INFORMATION_EX*>(
+              rewrittenBuf.data());
+          newInfo->RootDirectory  = nullptr;
+          newInfo->FileNameLength = static_cast<ULONG>(newNameBytes);
+          if (newNameBytes > 0) {
+            std::memcpy(newInfo->FileName, static_cast<LPCWSTR>(reroutedNtPath),
+                        newNameBytes);
+          }
+          infoToPass = rewrittenBuf.data();
+          lenToPass  = static_cast<ULONG>(rewrittenBuf.size());
+        }
+
+        PRE_REALCALL
+        res = callOrigNtSetInformationFile(FileHandle, IoStatusBlock, infoToPass,
+                                           lenToPass, FileInformationClass);
+        POST_REALCALL
+
+        // Cross-drive VFS redirect fallback when rename spans devices.
+        if (res == STATUS_NOT_SAME_DEVICE && srcNtPath.size() > 0) {
+          const std::wstring srcDosPath(
+              usvfs::core::stripNtPrefix(srcNtPath.view()));
+          RerouteW srcReroute =
+              RerouteW::create(READ_CONTEXT(), callContext, srcDosPath.c_str());
+          if ((srcReroute.wasRerouted() || writeReroute.wasRerouted()) &&
+              srcReroute.fileName() != nullptr && writeReroute.fileName() != nullptr) {
+            const DWORD moveFlags =
+                MOVEFILE_COPY_ALLOWED | (replaceIfExists ? MOVEFILE_REPLACE_EXISTING : 0);
+            BOOL moved = FALSE;
+            {
+              FunctionGroupLock lock(MutExHookGroup::ALL_GROUPS);
+              if (isDir) {
+                moved = VfsMutationService::moveDirectoryAcrossDrives(
+                    srcReroute.fileName(), writeReroute.fileName(), callContext);
+              } else {
+                moved = usvfs::orig_MoveFileExW(srcReroute.fileName(),
+                                                writeReroute.fileName(), moveFlags);
+              }
+            }
+            if (moved) {
+              res = STATUS_SUCCESS;
+              if (IoStatusBlock != nullptr) {
+                IoStatusBlock->Status      = STATUS_SUCCESS;
+                IoStatusBlock->Information = 0;
+              }
+            }
+          }
+        }
+
+        writeReroute.updateResult(callContext, res >= 0);
+
+        if (res >= 0) {
+          if (srcNtPath.size() > 0) {
+            const std::wstring srcDosPath(
+                usvfs::core::stripNtPrefix(srcNtPath.view()));
+            if (!srcDosPath.empty()) {
+              RerouteW readReroute =
+                  RerouteW::create(READ_CONTEXT(), callContext, srcDosPath.c_str());
+              readReroute.removeMapping(WRITE_CONTEXT(), isDir);
+            }
+          }
+
+          if (writeReroute.newReroute()) {
+            if (isDir) {
+              RerouteW::addDirectoryMapping(WRITE_CONTEXT(), bfs::path(destDosPath),
+                                            bfs::path(writeReroute.fileName()));
+            } else {
+              writeReroute.insertMapping(WRITE_CONTEXT());
+            }
+          }
+
+          const UnicodeString trackedDest =
+              usvfs::core::ensureNtPrefix(destDosPath);
+          READ_CONTEXT()->processState().handlePaths().insert(FileHandle, trackedDest);
+        }
+
+        if (writeReroute.wasRerouted() || writeReroute.changedError()) {
+          LOG_CALL()
+              .PARAM(destDosPath)
+              .PARAM(writeReroute.fileName())
+              .PARAM(FileInformationClass)
+              .PARAMWRAP(res);
+        }
+
+        return res;
+      });
+}
+
+#ifndef FILE_OPEN_BY_FILE_ID
+#define FILE_OPEN_BY_FILE_ID 0x00002000
+#endif
 
 NTSTATUS ntdll_mess_NtOpenFile(PHANDLE FileHandle, ACCESS_MASK DesiredAccess,
                                POBJECT_ATTRIBUTES ObjectAttributes,
                                PIO_STATUS_BLOCK IoStatusBlock, ULONG ShareAccess,
-                               ULONG OpenOptions)
+                               ULONG OpenOptions, UnicodeString& outResolvedPath)
 {
   using namespace usvfs;
 
-  PreserveGetLastError ntFunctionsDoNotChangeGetLastError;
-
-  NTSTATUS res = STATUS_NO_SUCH_FILE;
-
-  HOOK_START_GROUP(MutExHookGroup::OPEN_FILE)
-  // Why is the usual if (!callContext.active()... check missing?
-
-  bool storePath = false;
-  if (((OpenOptions & FILE_DIRECTORY_FILE) != 0UL) &&
-      ((OpenOptions & FILE_OPEN_FOR_BACKUP_INTENT) != 0UL)) {
-    // this may be an attempt to open a directory handle for iterating.
-    // If so we need to treat it a little bit differently
-    /*    usvfs::FunctionGroupLock lock(usvfs::MutExHookGroup::FILE_ATTRIBUTES);
-        FILE_BASIC_INFORMATION dummy;
-        storePath = FAILED(NtQueryAttributesFile(ObjectAttributes, &dummy));*/
-    storePath = true;
+  if ((OpenOptions & FILE_OPEN_BY_FILE_ID) != 0) {
+    return callOrigNtOpenFile(FileHandle, DesiredAccess, ObjectAttributes,
+                              IoStatusBlock, ShareAccess, OpenOptions);
   }
 
-  UnicodeString fullName = CreateUnicodeString(ObjectAttributes);
+  return executeNtHook<MutExHookGroup::OPEN_FILE, HookId::NtOpenFile>(
+      __MYFUNC__,
+      [&]() {
+        return callOrigNtOpenFile(FileHandle, DesiredAccess, ObjectAttributes,
+                                  IoStatusBlock, ShareAccess, OpenOptions);
+      },
+      [&](HookCallContext& callContext) -> NTSTATUS {
+        NTSTATUS res = STATUS_NO_SUCH_FILE;
 
-  if (isDeviceFile(static_cast<LPCWSTR>(fullName))) {
-    return ::NtOpenFile(FileHandle, DesiredAccess, ObjectAttributes, IoStatusBlock,
-                        ShareAccess, OpenOptions);
-  }
+        bool storePath = false;
+        if (((OpenOptions & FILE_DIRECTORY_FILE) != 0UL) &&
+            ((OpenOptions & FILE_OPEN_FOR_BACKUP_INTENT) != 0UL)) {
+          storePath = true;
+        }
 
-  UnicodeString Path = ntdllHandleTracker.lookup(ObjectAttributes->RootDirectory);
+        auto readContext = READ_CONTEXT();
+        if (ObjectAttributes != nullptr && ObjectAttributes->RootDirectory != nullptr) {
+          UnicodeString rootPath = readContext->processState().handlePaths().lookup(
+              ObjectAttributes->RootDirectory);
+          if (rootPath.size() == 0) {
+            return callOrigNtOpenFile(FileHandle, DesiredAccess, ObjectAttributes,
+                                      IoStatusBlock, ShareAccess, OpenOptions);
+          }
+        }
 
-  std::wstring checkpath =
-      ush::string_cast<std::wstring>(static_cast<LPCWSTR>(Path), ush::CodePage::UTF8);
+        outResolvedPath = CreateUnicodeString(ObjectAttributes);
 
-  if ((fullName.size() == 0) ||
-      (GetFileSize(ObjectAttributes->RootDirectory, nullptr) != INVALID_FILE_SIZE)) {
-    //	//relative paths that we don't have permission over will fail here due that we
-    // can't get the filesize of the root directory
-    //	//We should try again to see if it is a directory using another method
-    if ((fullName.size() == 0) ||
-        (GetFileAttributesW((LPCWSTR)checkpath.c_str()) == INVALID_FILE_ATTRIBUTES)) {
-      return ::NtOpenFile(FileHandle, DesiredAccess, ObjectAttributes, IoStatusBlock,
-                          ShareAccess, OpenOptions);
-    }
-  }
+        if (isDeviceFile(static_cast<LPCWSTR>(outResolvedPath))) {
+          return callOrigNtOpenFile(FileHandle, DesiredAccess, ObjectAttributes,
+                                    IoStatusBlock, ShareAccess, OpenOptions);
+        }
 
-  try {
-    RedirectionInfo redir = applyReroute(READ_CONTEXT(), callContext, fullName);
-    unique_ptr_deleter<OBJECT_ATTRIBUTES> adjustedAttributes =
-        makeObjectAttributes(redir, ObjectAttributes);
+        if (outResolvedPath.size() == 0) {
+          return callOrigNtOpenFile(FileHandle, DesiredAccess, ObjectAttributes,
+                                    IoStatusBlock, ShareAccess, OpenOptions);
+        }
 
-    PRE_REALCALL
-    res = ::NtOpenFile(FileHandle, DesiredAccess, adjustedAttributes.get(),
-                       IoStatusBlock, ShareAccess, OpenOptions);
-    POST_REALCALL
-    if (SUCCEEDED(res) && storePath) {
-      // store the original search path for use during iteration
-      READ_CONTEXT()->customData<SearchHandleMap>(SearchHandles)[*FileHandle] =
-          static_cast<LPCWSTR>(fullName);
-#pragma message("need to clean up this handle in CloseHandle call")
-    }
+        {
+          std::wstring remapped;
+          if (maybeRemapVirtualCwd(readContext,
+                                   usvfs::core::stripNtPrefix(outResolvedPath.view()),
+                                   remapped)) {
+            outResolvedPath = usvfs::core::ensureNtPrefix(remapped);
+          }
+        }
 
-    if (redir.redirected) {
-      LOG_CALL()
-          .addParam("source", ObjectAttributes)
-          .addParam("rerouted", adjustedAttributes.get())
-          .PARAM(*FileHandle)
-          .PARAM(OpenOptions)
-          .PARAMWRAP(res);
-    }
-  } catch (const std::exception&) {
-    PRE_REALCALL
-    res = ::NtOpenFile(FileHandle, DesiredAccess, ObjectAttributes, IoStatusBlock,
-                       ShareAccess, OpenOptions);
-    POST_REALCALL
-  }
-  HOOK_END
+        try {
+          RedirectionInfo redir =
+              applyReroute(readContext, callContext, outResolvedPath);
+          AdjustedObjectAttributes adjustedAttributes(redir, ObjectAttributes);
 
-  return res;
+          PRE_REALCALL
+          res = callOrigNtOpenFile(FileHandle, DesiredAccess, adjustedAttributes.get(),
+                                   IoStatusBlock, ShareAccess, OpenOptions);
+          POST_REALCALL
+          if (SUCCEEDED(res) && storePath && redir.redirected) {
+            auto normStrip = [](std::wstring_view p) noexcept {
+              p = usvfs::core::stripNtPrefix(p);
+              while (p.size() > 3 && (p.back() == L'\\' || p.back() == L'/')) {
+                p.remove_suffix(1);
+              }
+              return p;
+            };
+            const std::wstring_view origStripped  = normStrip(outResolvedPath.view());
+            const std::wstring_view redirStripped = normStrip(redir.path.view());
+            const bool isIdentity =
+                origStripped.size() == redirStripped.size() &&
+                usvfs::core::startsWithIgnoreCase<wchar_t>(origStripped, redirStripped);
+            if (!isIdentity) {
+              readContext->processState().searchHandles().insert(
+                  *FileHandle, static_cast<LPCWSTR>(outResolvedPath),
+                  static_cast<LPCWSTR>(redir.path));
+            }
+          }
+
+          if (redir.redirected) {
+            LOG_CALL()
+                .addParam("source", ObjectAttributes)
+                .addParam("rerouted", adjustedAttributes.get())
+                .PARAM(*FileHandle)
+                .PARAM(OpenOptions)
+                .PARAMWRAP(res);
+          }
+        } catch (const std::exception&) {
+          PRE_REALCALL
+          res = callOrigNtOpenFile(FileHandle, DesiredAccess, ObjectAttributes,
+                                   IoStatusBlock, ShareAccess, OpenOptions);
+          POST_REALCALL
+        }
+        return res;
+      });
 }
+
+namespace
+{
+bool isTrackableFilePath(std::wstring_view ntPath) noexcept
+{
+  // Strict NT drive/UNC allowlist:
+  //   \??\<A-Z>:\...  or  \\?\<A-Z>:\...
+  //   \??\UNC\<name>  or  \\?\UNC\<name>
+  // Rejects bare volume handles (\??\C:), reserved DOS names (\??\CON, \??\NUL,
+  // \??\COM1, etc.), all \Device\* objects, and relative paths from untracked
+  // RootDirectory handles.
+  if (!usvfs::core::hasNtPrefix(ntPath)) {
+    return false;
+  }
+  const std::wstring_view body = ntPath.substr(4);
+  if (body.size() >= 3 &&
+      ((body[0] >= L'A' && body[0] <= L'Z') || (body[0] >= L'a' && body[0] <= L'z')) &&
+      body[1] == L':' && (body[2] == L'\\' || body[2] == L'/')) {
+    return true;
+  }
+  if (body.size() > 4 && usvfs::core::startsWithIgnoreCase<wchar_t>(body, LR"(UNC\)")) {
+    return true;
+  }
+  return false;
+}
+}  // namespace
+
+#ifndef FILE_DELETE_ON_CLOSE
+#define FILE_DELETE_ON_CLOSE 0x00001000
+#endif
 
 NTSTATUS WINAPI usvfs::hook_NtOpenFile(PHANDLE FileHandle, ACCESS_MASK DesiredAccess,
                                        POBJECT_ATTRIBUTES ObjectAttributes,
                                        PIO_STATUS_BLOCK IoStatusBlock,
                                        ULONG ShareAccess, ULONG OpenOptions)
 {
+  UnicodeString resolvedPath;
   NTSTATUS res = ntdll_mess_NtOpenFile(FileHandle, DesiredAccess, ObjectAttributes,
-                                       IoStatusBlock, ShareAccess, OpenOptions);
+                                       IoStatusBlock, ShareAccess, OpenOptions,
+                                       resolvedPath);
   if (res >= 0 && ObjectAttributes && FileHandle &&
-      GetFileType(*FileHandle) == FILE_TYPE_DISK)
-    ntdllHandleTracker.insert(*FileHandle, CreateUnicodeString(ObjectAttributes));
+      (OpenOptions & FILE_OPEN_BY_FILE_ID) == 0 &&
+      !usvfs::g_HooksDisabled.load(std::memory_order_relaxed)) {
+    if (auto* state = usvfs::HookContext::tryProcessState()) {
+      bool tracked = false;
+      if (resolvedPath.size() > 0) {
+        if (isTrackableFilePath(resolvedPath.view())) {
+          state->handlePaths().insert(*FileHandle, resolvedPath);
+          tracked = true;
+        }
+      } else {
+        UnicodeString ntPath =
+            CreateUnicodeString(ObjectAttributes, state->handlePaths());
+        std::wstring remapped;
+        if (maybeRemapVirtualCwd(state, usvfs::core::stripNtPrefix(ntPath.view()),
+                                 remapped)) {
+          ntPath = usvfs::core::ensureNtPrefix(remapped);
+        }
+        if (isTrackableFilePath(ntPath.view())) {
+          state->handlePaths().insert(*FileHandle, ntPath);
+          tracked = true;
+        }
+      }
+      if (tracked) {
+        state->handlePaths().markPendingDelete(
+            *FileHandle, (OpenOptions & FILE_DELETE_ON_CLOSE) != 0);
+      }
+    }
+  }
   return res;
 }
+
+namespace
+{
+NTSTATUS win32ErrorToNtStatus(DWORD err) noexcept
+{
+  switch (err) {
+  case ERROR_FILE_EXISTS:
+  case ERROR_ALREADY_EXISTS:
+    return ((NTSTATUS)0xC0000035L);  // STATUS_OBJECT_NAME_COLLISION
+  case ERROR_ACCESS_DENIED:
+    return ((NTSTATUS)0xC0000022L);  // STATUS_ACCESS_DENIED
+  case ERROR_PATH_NOT_FOUND:
+    return STATUS_OBJECT_PATH_NOT_FOUND;
+  case ERROR_FILE_NOT_FOUND:
+    return STATUS_OBJECT_NAME_NOT_FOUND;
+  default:
+    return ((NTSTATUS)0xC000000DL);  // STATUS_INVALID_PARAMETER
+  }
+}
+}  // namespace
 
 NTSTATUS ntdll_mess_NtCreateFile(PHANDLE FileHandle, ACCESS_MASK DesiredAccess,
                                  POBJECT_ATTRIBUTES ObjectAttributes,
                                  PIO_STATUS_BLOCK IoStatusBlock,
                                  PLARGE_INTEGER AllocationSize, ULONG FileAttributes,
                                  ULONG ShareAccess, ULONG CreateDisposition,
-                                 ULONG CreateOptions, PVOID EaBuffer, ULONG EaLength)
+                                 ULONG CreateOptions, PVOID EaBuffer, ULONG EaLength,
+                                 UnicodeString& outResolvedPath)
 {
   using namespace usvfs;
 
-  NTSTATUS res = STATUS_NO_SUCH_FILE;
-
-  PreserveGetLastError ntFunctionsDoNotChangeGetLastError;
-
-  HOOK_START_GROUP(MutExHookGroup::OPEN_FILE)
-  if (!callContext.active()) {
-    return ::NtCreateFile(FileHandle, DesiredAccess, ObjectAttributes, IoStatusBlock,
-                          AllocationSize, FileAttributes, ShareAccess,
-                          CreateDisposition, CreateOptions, EaBuffer, EaLength);
+  if ((CreateOptions & FILE_OPEN_BY_FILE_ID) != 0) {
+    return callOrigNtCreateFile(FileHandle, DesiredAccess, ObjectAttributes,
+                                IoStatusBlock, AllocationSize, FileAttributes,
+                                ShareAccess, CreateDisposition, CreateOptions,
+                                EaBuffer, EaLength);
   }
 
-  UnicodeString inPath = CreateUnicodeString(ObjectAttributes);
-  LPCWSTR inPathW      = static_cast<LPCWSTR>(inPath);
+  return executeNtHook<MutExHookGroup::OPEN_FILE, HookId::NtCreateFile>(
+      __MYFUNC__,
+      [&]() {
+        return callOrigNtCreateFile(FileHandle, DesiredAccess, ObjectAttributes,
+                                    IoStatusBlock, AllocationSize, FileAttributes,
+                                    ShareAccess, CreateDisposition, CreateOptions,
+                                    EaBuffer, EaLength);
+      },
+      [&](HookCallContext& callContext) -> NTSTATUS {
+        if (isUntrackedRootDirectory(ObjectAttributes)) {
+          return callOrigNtCreateFile(FileHandle, DesiredAccess, ObjectAttributes,
+                                      IoStatusBlock, AllocationSize, FileAttributes,
+                                      ShareAccess, CreateDisposition, CreateOptions,
+                                      EaBuffer, EaLength);
+        }
+        NTSTATUS res    = STATUS_NO_SUCH_FILE;
+        outResolvedPath = CreateUnicodeString(ObjectAttributes);
+        LPCWSTR inPathW = static_cast<LPCWSTR>(outResolvedPath);
 
-  if (inPath.size() == 0) {
-    spdlog::get("hooks")->info(
-        "failed to set from handle: {0}",
-        ush::string_cast<std::string>(ObjectAttributes->ObjectName->Buffer));
-    return ::NtCreateFile(FileHandle, DesiredAccess, ObjectAttributes, IoStatusBlock,
-                          AllocationSize, FileAttributes, ShareAccess,
-                          CreateDisposition, CreateOptions, EaBuffer, EaLength);
-  }
+        if (outResolvedPath.size() == 0) {
+          if (ObjectAttributes != nullptr && ObjectAttributes->ObjectName != nullptr &&
+              ObjectAttributes->ObjectName->Buffer != nullptr) {
+            spdlog::get("hooks")->info(
+                "failed to set from handle: {0}",
+                ush::string_cast<std::string>(ObjectAttributes->ObjectName->Buffer));
+          }
+          return callOrigNtCreateFile(FileHandle, DesiredAccess, ObjectAttributes,
+                                      IoStatusBlock, AllocationSize, FileAttributes,
+                                      ShareAccess, CreateDisposition, CreateOptions,
+                                      EaBuffer, EaLength);
+        }
 
-  if (isDeviceFile(inPathW)) {
-    return ::NtCreateFile(FileHandle, DesiredAccess, ObjectAttributes, IoStatusBlock,
-                          AllocationSize, FileAttributes, ShareAccess,
-                          CreateDisposition, CreateOptions, EaBuffer, EaLength);
-  }
+        if (isDeviceFile(inPathW)) {
+          return callOrigNtCreateFile(FileHandle, DesiredAccess, ObjectAttributes,
+                                      IoStatusBlock, AllocationSize, FileAttributes,
+                                      ShareAccess, CreateDisposition, CreateOptions,
+                                      EaBuffer, EaLength);
+        }
 
-  DWORD convertedDisposition = OPEN_EXISTING;
-  switch (CreateDisposition) {
-  case FILE_SUPERSEDE:
-    convertedDisposition = CREATE_ALWAYS;
-    break;
-  case FILE_OPEN:
-    convertedDisposition = OPEN_EXISTING;
-    break;
-  case FILE_CREATE:
-    convertedDisposition = CREATE_NEW;
-    break;
-  case FILE_OPEN_IF:
-    convertedDisposition = OPEN_ALWAYS;
-    break;
-  case FILE_OVERWRITE:
-    convertedDisposition = TRUNCATE_EXISTING;
-    break;
-  case FILE_OVERWRITE_IF:
-    convertedDisposition = CREATE_ALWAYS;
-    break;
-  default:
-    spdlog::get("hooks")->error("invalid disposition: {0}", CreateDisposition);
-    break;
-  }
+        DWORD convertedDisposition = OPEN_EXISTING;
+        switch (CreateDisposition) {
+        case FILE_SUPERSEDE:
+          convertedDisposition = CREATE_ALWAYS;
+          break;
+        case FILE_OPEN:
+          convertedDisposition = OPEN_EXISTING;
+          break;
+        case FILE_CREATE:
+          convertedDisposition = CREATE_NEW;
+          break;
+        case FILE_OPEN_IF:
+          convertedDisposition = OPEN_ALWAYS;
+          break;
+        case FILE_OVERWRITE:
+          convertedDisposition = TRUNCATE_EXISTING;
+          break;
+        case FILE_OVERWRITE_IF:
+          convertedDisposition = CREATE_ALWAYS;
+          break;
+        default:
+          spdlog::get("hooks")->error("invalid disposition: {0}", CreateDisposition);
+          break;
+        }
 
-  DWORD convertedAccess = 0;
-  if ((DesiredAccess & FILE_GENERIC_READ) == FILE_GENERIC_READ)
-    convertedAccess |= GENERIC_READ;
-  if ((DesiredAccess & FILE_GENERIC_WRITE) == FILE_GENERIC_WRITE)
-    convertedAccess |= GENERIC_WRITE;
-  if ((DesiredAccess & FILE_GENERIC_EXECUTE) == FILE_GENERIC_EXECUTE)
-    convertedAccess |= GENERIC_EXECUTE;
-  if ((DesiredAccess & FILE_ALL_ACCESS) == FILE_ALL_ACCESS)
-    convertedAccess |= GENERIC_ALL;
+        DWORD convertedAccess =
+            DesiredAccess &
+            (GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE | GENERIC_ALL);
+        if ((DesiredAccess &
+             (FILE_READ_DATA | GENERIC_READ | GENERIC_ALL | MAXIMUM_ALLOWED)) != 0 ||
+            (DesiredAccess & FILE_GENERIC_READ) == FILE_GENERIC_READ)
+          convertedAccess |= GENERIC_READ;
+        if ((DesiredAccess &
+             (FILE_WRITE_DATA | GENERIC_WRITE | GENERIC_ALL | MAXIMUM_ALLOWED)) != 0 ||
+            (DesiredAccess & FILE_GENERIC_WRITE) == FILE_GENERIC_WRITE)
+          convertedAccess |= GENERIC_WRITE;
+        if ((DesiredAccess &
+             (FILE_EXECUTE | GENERIC_EXECUTE | GENERIC_ALL | MAXIMUM_ALLOWED)) != 0 ||
+            (DesiredAccess & FILE_GENERIC_EXECUTE) == FILE_GENERIC_EXECUTE)
+          convertedAccess |= GENERIC_EXECUTE;
+        if ((DesiredAccess & FILE_ALL_ACCESS) == FILE_ALL_ACCESS)
+          convertedAccess |= GENERIC_ALL;
 
-  ULONG originalDisposition = CreateDisposition;
-  CreateRerouter rerouter;
-  if (rerouter.rerouteCreate(
-          READ_CONTEXT(), callContext, inPathW, convertedDisposition, convertedAccess,
-          (LPSECURITY_ATTRIBUTES)ObjectAttributes->SecurityDescriptor)) {
-    switch (convertedDisposition) {
-    case CREATE_NEW:
-      CreateDisposition = FILE_CREATE;
-      break;
-    case CREATE_ALWAYS:
-      if (CreateDisposition != FILE_SUPERSEDE)
-        CreateDisposition = FILE_OVERWRITE_IF;
-      break;
-    case OPEN_EXISTING:
-      CreateDisposition = FILE_OPEN;
-      break;
-    case OPEN_ALWAYS:
-      CreateDisposition = FILE_OPEN_IF;
-      break;
-    case TRUNCATE_EXISTING:
-      CreateDisposition = FILE_OVERWRITE;
-      break;
-    }
+        SECURITY_ATTRIBUTES securityAttributes{};
+        LPSECURITY_ATTRIBUTES lpSecurityAttributes = nullptr;
+        if (ObjectAttributes != nullptr &&
+            ObjectAttributes->SecurityDescriptor != nullptr) {
+          securityAttributes.nLength              = sizeof(securityAttributes);
+          securityAttributes.lpSecurityDescriptor = ObjectAttributes->SecurityDescriptor;
+          securityAttributes.bInheritHandle       = FALSE;
+          lpSecurityAttributes                    = &securityAttributes;
+        }
 
-    RedirectionInfo redir = applyReroute(rerouter);
+        ULONG originalDisposition = CreateDisposition;
+        CreateRerouter rerouter;
+        bool proceed = false;
+        {
+          auto readContext = READ_CONTEXT();
+          std::wstring remapped;
+          if (maybeRemapVirtualCwd(readContext,
+                                   usvfs::core::stripNtPrefix(outResolvedPath.view()),
+                                   remapped)) {
+            outResolvedPath = usvfs::core::ensureNtPrefix(remapped);
+            inPathW         = static_cast<LPCWSTR>(outResolvedPath);
+          }
 
-    unique_ptr_deleter<OBJECT_ATTRIBUTES> adjustedAttributes =
-        makeObjectAttributes(redir, ObjectAttributes);
+          proceed = (CreateDisposition == FILE_OPEN)
+                        ? rerouter.rerouteOpenExisting(readContext, callContext, inPathW)
+                        : rerouter.rerouteCreate(readContext, callContext, inPathW,
+                                                 convertedDisposition, convertedAccess,
+                                                 lpSecurityAttributes);
+        }
 
-    PRE_REALCALL
-    res = ::NtCreateFile(FileHandle, DesiredAccess, adjustedAttributes.get(),
-                         IoStatusBlock, AllocationSize, FileAttributes, ShareAccess,
-                         CreateDisposition, CreateOptions, EaBuffer, EaLength);
-    POST_REALCALL
-    rerouter.updateResult(callContext, res == STATUS_SUCCESS);
+        if (proceed) {
+          switch (convertedDisposition) {
+          case CREATE_NEW:
+            CreateDisposition = FILE_CREATE;
+            break;
+          case CREATE_ALWAYS:
+            if (CreateDisposition != FILE_SUPERSEDE)
+              CreateDisposition = FILE_OVERWRITE_IF;
+            break;
+          case OPEN_EXISTING:
+            CreateDisposition = FILE_OPEN;
+            break;
+          case OPEN_ALWAYS:
+            CreateDisposition = FILE_OPEN_IF;
+            break;
+          case TRUNCATE_EXISTING:
+            CreateDisposition = FILE_OVERWRITE;
+            break;
+          }
 
-    if (res == STATUS_SUCCESS) {
-      if (rerouter.newReroute())
-        rerouter.insertMapping(WRITE_CONTEXT());
+          RedirectionInfo redir = applyReroute(rerouter);
+          AdjustedObjectAttributes adjustedAttributes(redir, ObjectAttributes);
 
-      if (rerouter.isDir() && rerouter.wasRerouted() &&
-          ((FileAttributes & FILE_OPEN_FOR_BACKUP_INTENT) ==
-           FILE_OPEN_FOR_BACKUP_INTENT)) {
-        // store the original search path for use during iteration
-        WRITE_CONTEXT()->customData<SearchHandleMap>(SearchHandles)[*FileHandle] =
-            inPathW;
-      }
-    }
+          PRE_REALCALL
+          res = callOrigNtCreateFile(
+              FileHandle, DesiredAccess, adjustedAttributes.get(), IoStatusBlock,
+              AllocationSize, FileAttributes, ShareAccess, CreateDisposition,
+              CreateOptions, EaBuffer, EaLength);
+          POST_REALCALL
+          rerouter.updateResult(callContext, res >= 0);
 
-    if (rerouter.wasRerouted() || rerouter.changedError() ||
-        originalDisposition != CreateDisposition) {
-      LOG_CALL()
-          .PARAM(inPathW)
-          .PARAM(rerouter.fileName())
-          .PARAMHEX(DesiredAccess)
-          .PARAMHEX(originalDisposition)
-          .PARAMHEX(CreateDisposition)
-          .PARAMHEX(FileAttributes)
-          .PARAMHEX(res)
-          .PARAMHEX(*FileHandle)
-          .PARAM(rerouter.originalError())
-          .PARAM(rerouter.error());
-    }
-  } else {
-    // make the original call to set up the proper errors and return statuses
-    PRE_REALCALL
-    res = ::NtCreateFile(FileHandle, DesiredAccess, ObjectAttributes, IoStatusBlock,
-                         AllocationSize, FileAttributes, ShareAccess, CreateDisposition,
-                         CreateOptions, EaBuffer, EaLength);
-    POST_REALCALL
-  }
+          if (res >= 0) {
+            const bool isDir = (CreateOptions & FILE_DIRECTORY_FILE) != 0;
+            if (rerouter.newReroute()) {
+              rerouter.insertMapping(WRITE_CONTEXT(), isDir);
+            }
 
-  HOOK_END
+            if ((isDir || rerouter.isDir()) && rerouter.wasRerouted() &&
+                ((CreateOptions &
+                  (FILE_OPEN_FOR_BACKUP_INTENT | FILE_DIRECTORY_FILE)) != 0)) {
+              auto normStrip = [](std::wstring_view p) noexcept {
+                p = usvfs::core::stripNtPrefix(p);
+                while (p.size() > 3 && (p.back() == L'\\' || p.back() == L'/')) {
+                  p.remove_suffix(1);
+                }
+                return p;
+              };
+              const std::wstring_view targetView =
+                  rerouter.fileName() != nullptr ? std::wstring_view(rerouter.fileName())
+                                                 : std::wstring_view{};
+              const std::wstring_view origStripped  = normStrip(inPathW);
+              const std::wstring_view redirStripped = normStrip(targetView);
+              const bool isIdentity =
+                  origStripped.size() == redirStripped.size() &&
+                  usvfs::core::startsWithIgnoreCase<wchar_t>(origStripped, redirStripped);
+              if (!isIdentity) {
+                if (auto* state = HookContext::tryProcessState()) {
+                  state->searchHandles().insert(
+                      *FileHandle, inPathW,
+                      rerouter.fileName() != nullptr ? rerouter.fileName() : L"");
+                }
+              }
+            }
+          }
 
-  return res;
+          if (rerouter.wasRerouted() || rerouter.changedError() ||
+              originalDisposition != CreateDisposition) {
+            LOG_CALL()
+                .PARAM(inPathW)
+                .PARAM(rerouter.fileName())
+                .PARAMHEX(DesiredAccess)
+                .PARAMHEX(originalDisposition)
+                .PARAMHEX(CreateDisposition)
+                .PARAMHEX(FileAttributes)
+                .PARAMHEX(res)
+                .PARAMHEX(*FileHandle)
+                .PARAM(rerouter.originalError())
+                .PARAM(rerouter.error());
+          }
+        } else {
+          // GuaranteedFailure: do NOT fall through to the un-rerouted real path.
+          const NTSTATUS failStatus = win32ErrorToNtStatus(rerouter.error());
+          if (IoStatusBlock != nullptr) {
+            IoStatusBlock->Status      = failStatus;
+            IoStatusBlock->Information = 0;
+          }
+          res = failStatus;
+        }
+
+        return res;
+      });
 }
 
 NTSTATUS WINAPI usvfs::hook_NtCreateFile(PHANDLE FileHandle, ACCESS_MASK DesiredAccess,
@@ -1344,177 +1904,269 @@ NTSTATUS WINAPI usvfs::hook_NtCreateFile(PHANDLE FileHandle, ACCESS_MASK Desired
                                          ULONG CreateDisposition, ULONG CreateOptions,
                                          PVOID EaBuffer, ULONG EaLength)
 {
+  UnicodeString resolvedPath;
   NTSTATUS res = ntdll_mess_NtCreateFile(FileHandle, DesiredAccess, ObjectAttributes,
                                          IoStatusBlock, AllocationSize, FileAttributes,
                                          ShareAccess, CreateDisposition, CreateOptions,
-                                         EaBuffer, EaLength);
+                                         EaBuffer, EaLength, resolvedPath);
   if (res >= 0 && ObjectAttributes && FileHandle &&
-      GetFileType(*FileHandle) == FILE_TYPE_DISK)
-    ntdllHandleTracker.insert(*FileHandle, CreateUnicodeString(ObjectAttributes));
+      (CreateOptions & FILE_OPEN_BY_FILE_ID) == 0 &&
+      !usvfs::g_HooksDisabled.load(std::memory_order_relaxed)) {
+    if (auto* state = usvfs::HookContext::tryProcessState()) {
+      bool tracked = false;
+      if (resolvedPath.size() > 0) {
+        if (isTrackableFilePath(resolvedPath.view())) {
+          state->handlePaths().insert(*FileHandle, resolvedPath);
+          tracked = true;
+        }
+      } else {
+        UnicodeString ntPath =
+            CreateUnicodeString(ObjectAttributes, state->handlePaths());
+        std::wstring remapped;
+        if (maybeRemapVirtualCwd(state, usvfs::core::stripNtPrefix(ntPath.view()),
+                                 remapped)) {
+          ntPath = usvfs::core::ensureNtPrefix(remapped);
+        }
+        if (isTrackableFilePath(ntPath.view())) {
+          state->handlePaths().insert(*FileHandle, ntPath);
+          tracked = true;
+        }
+      }
+      if (tracked) {
+        state->handlePaths().markPendingDelete(
+            *FileHandle, (CreateOptions & FILE_DELETE_ON_CLOSE) != 0);
+      }
+    }
+  }
   return res;
 }
 
 NTSTATUS WINAPI usvfs::hook_NtClose(HANDLE Handle)
 {
-  PreserveGetLastError ntFunctionsDoNotChangeGetLastError;
+  if (detail::isHookBypassed<MutExHookGroup::ALL_GROUPS, HookId::NtClose>()) {
+    return callOrigNtClose(Handle);
+  }
+  if (auto* state = HookContext::tryProcessState();
+      state != nullptr && !state->isHandleTrackedFast(Handle)) {
+    return callOrigNtClose(Handle);
+  }
 
-  NTSTATUS res = STATUS_NO_SUCH_FILE;
-
-  HOOK_START_GROUP(MutExHookGroup::ALL_GROUPS)
-  bool log = false;
-
-  if ((::GetFileType(Handle) == FILE_TYPE_DISK)) {
-    HookContext::Ptr context = WRITE_CONTEXT();
-
-    {  // clean up search data associated with this handle part 1
-      Searches& activeSearches = context->customData<Searches>(SearchInfo);
-      //      std::lock_guard<std::recursive_mutex> lock(activeSearches.queryMutex);
-      auto iter = activeSearches.info.find(Handle);
-      if (iter != activeSearches.info.end()) {
-        if (iter->second.currentSearchHandle != INVALID_HANDLE_VALUE) {
-          ::CloseHandle(iter->second.currentSearchHandle);
+  return executeNtHook<MutExHookGroup::ALL_GROUPS, HookId::NtClose>(
+      __MYFUNC__,
+      [&]() {
+        return callOrigNtClose(Handle);
+      },
+      [&](HookCallContext& callContext) -> NTSTATUS {
+        bool log = false;
+        UnicodeString pendingDeleteNtPath;
+        if (auto* state = HookContext::tryProcessState()) {
+          if (state->handlePaths().hasPendingDeletes() &&
+              state->handlePaths().takePendingDelete(Handle)) {
+            pendingDeleteNtPath = state->handlePaths().lookup(Handle);
+          }
+          log = state->onHandleClosed(Handle);
         }
 
-        activeSearches.info.erase(iter);
-        log = true;
-      }
-    }
+        PRE_REALCALL
+        NTSTATUS res = callOrigNtClose(Handle);
+        POST_REALCALL
 
-    {
-      SearchHandleMap& searchHandles =
-          context->customData<SearchHandleMap>(SearchHandles);
-      auto iter = searchHandles.find(Handle);
-      if (iter != searchHandles.end()) {
-        searchHandles.erase(iter);
-        log = true;
-      }
-    }
-  }
+        if (res >= 0 && pendingDeleteNtPath.size() > 0) {
+          std::wstring dosPath(
+              usvfs::core::stripNtPrefix(pendingDeleteNtPath.view()));
+          if (!dosPath.empty()) {
+            bool isDir = false;
+            RerouteW reroute;
+            {
+              auto readCtx = READ_CONTEXT();
+              std::wstring remapped;
+              if (maybeRemapVirtualCwd(readCtx, dosPath, remapped)) {
+                dosPath = std::move(remapped);
+              }
+              isDir   = lookupVfsIsDirectory(readCtx, dosPath);
+              reroute = RerouteW::create(readCtx, callContext, dosPath.c_str());
+            }
 
-  if (GetFileType(Handle) == FILE_TYPE_DISK)
-    ntdllHandleTracker.erase(Handle);
+            // Skip removing the VFS mapping if the backing file still exists
+            // (e.g. another open handle kept it alive).
+            bool backingStillExists = false;
+            {
+              const std::wstring_view checkDos =
+                  reroute.wasRerouted() ? std::wstring_view(reroute.fileName())
+                                        : std::wstring_view(dosPath);
+              UnicodeString checkNt = usvfs::core::ensureNtPrefix(checkDos);
+              OBJECT_ATTRIBUTES oa{};
+              oa.Length     = sizeof(oa);
+              oa.ObjectName = static_cast<PUNICODE_STRING>(checkNt);
+              oa.Attributes = OBJ_CASE_INSENSITIVE;
+              FILE_BASIC_INFORMATION fbi{};
+              backingStillExists =
+                  (callOrigNtQueryAttributesFile(&oa, &fbi) == STATUS_SUCCESS);
+            }
 
-  PRE_REALCALL
-  res = ::NtClose(Handle);
-  POST_REALCALL
+            if (!backingStillExists) {
+              reroute.removeMapping(WRITE_CONTEXT(), isDir);
+              if (reroute.wasRerouted()) {
+                LOG_CALL().PARAM(Handle).PARAM(dosPath).PARAMWRAP(res);
+              }
+            }
+          }
+        }
 
-  if (log) {
-    LOG_CALL().PARAM(Handle).PARAMWRAP(res);
-  }
+        if (log) {
+          LOG_CALL().PARAM(Handle).PARAMWRAP(res);
+        }
 
-  HOOK_END
+        return res;
+      });
+}
 
-  return res;
+NTSTATUS WINAPI usvfs::hook_NtDeleteFile(POBJECT_ATTRIBUTES ObjectAttributes)
+{
+  return executeNtHook<MutExHookGroup::DELETE_FILE, HookId::NtDeleteFile>(
+      __MYFUNC__,
+      [&]() {
+        return callOrigNtDeleteFile(ObjectAttributes);
+      },
+      [&](HookCallContext& callContext) -> NTSTATUS {
+        if (isUntrackedRootDirectory(ObjectAttributes)) {
+          return callOrigNtDeleteFile(ObjectAttributes);
+        }
+        UnicodeString inPath = CreateUnicodeString(ObjectAttributes);
+        RedirectionInfo redir;
+        {
+          auto readCtx = READ_CONTEXT();
+          redir        = applyReroute(readCtx, callContext, inPath);
+        }
+        AdjustedObjectAttributes adjustedAttributes(redir, ObjectAttributes);
+
+        PRE_REALCALL
+        NTSTATUS res = callOrigNtDeleteFile(adjustedAttributes.get());
+        POST_REALCALL
+
+        if (res >= 0 && inPath.size() > 0) {
+          std::wstring dosPath(usvfs::core::stripNtPrefix(inPath.view()));
+          if (!dosPath.empty()) {
+            bool isDir = false;
+            RerouteW reroute;
+            {
+              auto readCtx = READ_CONTEXT();
+              std::wstring remapped;
+              if (maybeRemapVirtualCwd(readCtx, dosPath, remapped)) {
+                dosPath = std::move(remapped);
+              }
+              isDir   = lookupVfsIsDirectory(readCtx, dosPath);
+              reroute = RerouteW::create(readCtx, callContext, dosPath.c_str());
+            }
+            reroute.removeMapping(WRITE_CONTEXT(), isDir);
+          }
+        }
+
+        if (redir.redirected) {
+          LOG_CALL()
+              .addParam("source", ObjectAttributes)
+              .addParam("rerouted", adjustedAttributes.get())
+              .PARAMWRAP(res);
+        }
+
+        return res;
+      });
 }
 
 NTSTATUS WINAPI usvfs::hook_NtQueryAttributesFile(
     POBJECT_ATTRIBUTES ObjectAttributes, PFILE_BASIC_INFORMATION FileInformation)
 {
-  PreserveGetLastError ntFunctionsDoNotChangeGetLastError;
+  return executeNtHook<MutExHookGroup::FILE_ATTRIBUTES, HookId::NtQueryAttributesFile>(
+      __MYFUNC__,
+      [&]() {
+        return callOrigNtQueryAttributesFile(ObjectAttributes, FileInformation);
+      },
+      [&](HookCallContext& callContext) -> NTSTATUS {
+        if (isUntrackedRootDirectory(ObjectAttributes)) {
+          return callOrigNtQueryAttributesFile(ObjectAttributes, FileInformation);
+        }
+        UnicodeString inPath  = CreateUnicodeString(ObjectAttributes);
+        auto readCtx          = READ_CONTEXT();
+        RedirectionInfo redir = applyReroute(readCtx, callContext, inPath);
+        AdjustedObjectAttributes adjustedAttributes(redir, ObjectAttributes);
 
-  NTSTATUS res = STATUS_SUCCESS;
+        PRE_REALCALL
+        NTSTATUS res =
+            callOrigNtQueryAttributesFile(adjustedAttributes.get(), FileInformation);
+        POST_REALCALL
 
-  HOOK_START_GROUP(MutExHookGroup::FILE_ATTRIBUTES)
-  // Why is the usual if (!callContext.active()... check missing?
+        res = fixObjectPathNotFound(res, readCtx, callContext, inPath, redir.redirected);
 
-  UnicodeString inPath = CreateUnicodeString(ObjectAttributes);
+        if (redir.redirected) {
+          LOG_CALL()
+              .addParam("source", ObjectAttributes)
+              .addParam("rerouted", adjustedAttributes.get())
+              .PARAMWRAP(res);
+        }
 
-  RedirectionInfo redir = applyReroute(READ_CONTEXT(), callContext, inPath);
-  unique_ptr_deleter<OBJECT_ATTRIBUTES> adjustedAttributes =
-      makeObjectAttributes(redir, ObjectAttributes);
-
-  PRE_REALCALL
-  res = ::NtQueryAttributesFile(adjustedAttributes.get(), FileInformation);
-  POST_REALCALL
-
-  if (redir.redirected) {
-    LOG_CALL()
-        .addParam("source", ObjectAttributes)
-        .addParam("rerouted", adjustedAttributes.get())
-        .PARAMWRAP(res);
-  }
-
-  HOOK_END
-
-  return res;
+        return res;
+      });
 }
 
 NTSTATUS WINAPI usvfs::hook_NtQueryFullAttributesFile(
     POBJECT_ATTRIBUTES ObjectAttributes, PFILE_NETWORK_OPEN_INFORMATION FileInformation)
 {
-  PreserveGetLastError ntFunctionsDoNotChangeGetLastError;
+  return executeNtHook<MutExHookGroup::FILE_ATTRIBUTES,
+                       HookId::NtQueryFullAttributesFile>(
+      __MYFUNC__,
+      [&]() {
+        return callOrigNtQueryFullAttributesFile(ObjectAttributes, FileInformation);
+      },
+      [&](HookCallContext& callContext) -> NTSTATUS {
+        if (isUntrackedRootDirectory(ObjectAttributes)) {
+          return callOrigNtQueryFullAttributesFile(ObjectAttributes, FileInformation);
+        }
+        UnicodeString inPath;
+        try {
+          inPath = CreateUnicodeString(ObjectAttributes);
+        } catch (const std::exception&) {
+          return callOrigNtQueryFullAttributesFile(ObjectAttributes, FileInformation);
+        }
 
-  NTSTATUS res = STATUS_SUCCESS;
+        auto readCtx          = READ_CONTEXT();
+        RedirectionInfo redir = applyReroute(readCtx, callContext, inPath);
+        AdjustedObjectAttributes adjustedAttributes(redir, ObjectAttributes);
 
-  HOOK_START_GROUP(MutExHookGroup::FILE_ATTRIBUTES)
+        PRE_REALCALL
+        NTSTATUS res = callOrigNtQueryFullAttributesFile(adjustedAttributes.get(),
+                                                         FileInformation);
+        POST_REALCALL
 
-  if (!callContext.active()) {
-    return ::NtQueryFullAttributesFile(ObjectAttributes, FileInformation);
-  }
+        res = fixObjectPathNotFound(res, readCtx, callContext, inPath, redir.redirected);
 
-  UnicodeString inPath;
-  try {
-    inPath = CreateUnicodeString(ObjectAttributes);
-  } catch (const std::exception&) {
-    return ::NtQueryFullAttributesFile(ObjectAttributes, FileInformation);
-  }
+        if (redir.redirected) {
+          LOG_CALL()
+              .addParam("source", ObjectAttributes)
+              .addParam("rerouted", adjustedAttributes.get())
+              .PARAMWRAP(res);
+        }
 
-  RedirectionInfo redir = applyReroute(READ_CONTEXT(), callContext, inPath);
-  unique_ptr_deleter<OBJECT_ATTRIBUTES> adjustedAttributes =
-      makeObjectAttributes(redir, ObjectAttributes);
-
-  PRE_REALCALL
-  res = ::NtQueryFullAttributesFile(adjustedAttributes.get(), FileInformation);
-  POST_REALCALL
-
-  if (redir.redirected) {
-    LOG_CALL()
-        .addParam("source", ObjectAttributes)
-        .addParam("rerouted", adjustedAttributes.get())
-        .PARAMWRAP(res);
-  }
-
-  HOOK_END
-
-  return res;
+        return res;
+      });
 }
 
 NTSTATUS WINAPI usvfs::hook_NtTerminateProcess(HANDLE ProcessHandle,
                                                NTSTATUS ExitStatus)
 {
-  // this hook is normally called when terminating another process, in which
-  // case there's nothing to do
-  //
-  // if the current process exits normally, the ExitProcess() hook is called
-  // and disconnects from the vfs; if the current process crashes, this hook
-  // is not called, the process just dies
-  //
-  // but a process can also terminate itself, bypassing ExitProcess(), and
-  // ending up here, in which case the vfs should be disconnected
-  //
-  // NtTerminateProcess() can be called two different ways to terminate the
-  // current process:
-  //   - with a valid handle for the current process, or
-  //   - with -1, because that's what GetCurrentProcess() returns
-  //
-  // it's unclear what a NULL handle represents, the behaviour is not
-  // documented anywhere, but looking at ReactOS, it's also interpreted as the
-  // current process
+  return executeNtHook<MutExHookGroup::NO_GROUP, HookId::NtTerminateProcess>(
+      __MYFUNC__,
+      [&]() {
+        return callOrigNtTerminateProcess(ProcessHandle, ExitStatus);
+      },
+      [&](HookCallContext&) -> NTSTATUS {
+        const bool isCurrentProcess =
+            ProcessHandle == (HANDLE)-1 || ProcessHandle == 0 ||
+            GetProcessId(ProcessHandle) == GetCurrentProcessId();
 
-  NTSTATUS res = STATUS_SUCCESS;
+        if (isCurrentProcess) {
+          prepareProcessExit();
+        }
 
-  HOOK_START
-
-  const bool isCurrentProcess = ProcessHandle == (HANDLE)-1 || ProcessHandle == 0 ||
-                                GetProcessId(ProcessHandle) == GetCurrentProcessId();
-
-  if (isCurrentProcess) {
-    usvfsDisconnectVFS();
-  }
-
-  res = ::NtTerminateProcess(ProcessHandle, ExitStatus);
-
-  HOOK_END
-
-  return res;
+        return callOrigNtTerminateProcess(ProcessHandle, ExitStatus);
+      });
 }

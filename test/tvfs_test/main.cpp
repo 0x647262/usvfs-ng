@@ -218,6 +218,60 @@ TEST_F(USVFSTestWithReroute, CreateFileHookRedirectsFile)
 }
 */
 
+#ifndef STATUS_OBJECT_NAME_NOT_FOUND
+#define STATUS_OBJECT_NAME_NOT_FOUND ((NTSTATUS)0xC0000034L)
+#endif
+#ifndef STATUS_OBJECT_PATH_NOT_FOUND
+#define STATUS_OBJECT_PATH_NOT_FOUND ((NTSTATUS)0xC000003AL)
+#endif
+
+static DWORD queryHookedFileAttributes(LPCWSTR path)
+{
+  if (path == nullptr || path[0] == L'\0') {
+    ::SetLastError(ERROR_INVALID_PARAMETER);
+    return INVALID_FILE_ATTRIBUTES;
+  }
+
+  std::wstring ntPath;
+  const std::wstring_view view(path);
+  if (view.size() >= 4 && view[0] == L'\\' && view[2] == L'?' && view[3] == L'\\' &&
+      (view[1] == L'?' || view[1] == L'\\')) {
+    ntPath.assign(LR"(\??\)");
+    ntPath.append(view.substr(4));
+  } else if (view.size() >= 2 && view[0] == L'\\' && view[1] == L'\\') {
+    ntPath.assign(LR"(\??\UNC\)");
+    ntPath.append(view.substr(2));
+  } else {
+    ntPath.assign(LR"(\??\)");
+    ntPath.append(view);
+  }
+  std::replace(ntPath.begin(), ntPath.end(), L'/', L'\\');
+
+  UNICODE_STRING ustr{};
+  ustr.Buffer        = ntPath.data();
+  ustr.Length        = static_cast<USHORT>(ntPath.size() * sizeof(WCHAR));
+  ustr.MaximumLength = ustr.Length;
+
+  OBJECT_ATTRIBUTES oa{};
+  oa.Length     = sizeof(oa);
+  oa.ObjectName = &ustr;
+  oa.Attributes = OBJ_CASE_INSENSITIVE;
+  FILE_BASIC_INFORMATION fbi{};
+  const NTSTATUS st = usvfs::hook_NtQueryAttributesFile(&oa, &fbi);
+  if (st >= 0) {
+    ::SetLastError(ERROR_SUCCESS);
+    return fbi.FileAttributes;
+  }
+  if (st == STATUS_OBJECT_NAME_NOT_FOUND) {
+    ::SetLastError(ERROR_FILE_NOT_FOUND);
+  } else if (st == STATUS_OBJECT_PATH_NOT_FOUND) {
+    ::SetLastError(ERROR_PATH_NOT_FOUND);
+  } else {
+    ::SetLastError(ERROR_GEN_FAILURE);
+  }
+  return INVALID_FILE_ATTRIBUTES;
+}
+
 TEST_F(USVFSTest, GetFileAttributesHookReportsCorrectErrorOnMissingFile)
 {
   ASSERT_NO_THROW({
@@ -225,7 +279,7 @@ TEST_F(USVFSTest, GetFileAttributesHookReportsCorrectErrorOnMissingFile)
       auto params = defaultUsvfsParams();
       std::unique_ptr<usvfs::HookContext> ctx(
           usvfsCreateHookContext(*params, ::GetModuleHandle(nullptr)));
-      DWORD res = usvfs::hook_GetFileAttributesW(VIRTUAL_FILEW);
+      DWORD res = queryHookedFileAttributes(VIRTUAL_FILEW);
 
       ASSERT_EQ(INVALID_FILE_ATTRIBUTES, res);
       ASSERT_EQ(ERROR_FILE_NOT_FOUND, ::GetLastError());
@@ -248,7 +302,7 @@ TEST_F(USVFSTest, GetFileAttributesHookRedirectsFile)
       usvfs::RedirectionDataLocal(REAL_FILEA));
 
   ASSERT_EQ(::GetFileAttributesW(REAL_FILEW),
-            usvfs::hook_GetFileAttributesW(VIRTUAL_FILEW));
+            queryHookedFileAttributes(VIRTUAL_FILEW));
 }
 /*
 TEST_F(USVFSTest, GetFullPathNameOnRegularCurrentDirectory)
@@ -554,12 +608,307 @@ TEST_F(USVFSTestAuto, CanCreateMultipleLinks)
   ASSERT_EQ(TRUE, usvfsVirtualLinkDirectoryStatic(REAL_DIRW, outDir, 0));
 
   // both file and dir exist and have the correct type
-  ASSERT_NE(INVALID_FILE_ATTRIBUTES, usvfs::hook_GetFileAttributesW(outFile));
-  ASSERT_NE(INVALID_FILE_ATTRIBUTES, usvfs::hook_GetFileAttributesW(outDir));
-  ASSERT_EQ(0UL, usvfs::hook_GetFileAttributesW(outFile) & FILE_ATTRIBUTE_DIRECTORY);
-  ASSERT_NE(0UL, usvfs::hook_GetFileAttributesW(outDir) & FILE_ATTRIBUTE_DIRECTORY);
-  ASSERT_NE(0UL, usvfs::hook_GetFileAttributesW(outDirCanonizeTest) &
+  ASSERT_NE(INVALID_FILE_ATTRIBUTES, queryHookedFileAttributes(outFile));
+  ASSERT_NE(INVALID_FILE_ATTRIBUTES, queryHookedFileAttributes(outDir));
+  ASSERT_EQ(0UL, queryHookedFileAttributes(outFile) & FILE_ATTRIBUTE_DIRECTORY);
+  ASSERT_NE(0UL, queryHookedFileAttributes(outDir) & FILE_ATTRIBUTE_DIRECTORY);
+  ASSERT_NE(0UL, queryHookedFileAttributes(outDirCanonizeTest) &
                      FILE_ATTRIBUTE_DIRECTORY);
+}
+
+#ifndef STATUS_OBJECT_NAME_NOT_FOUND
+#define STATUS_OBJECT_NAME_NOT_FOUND ((NTSTATUS)0xC0000034L)
+#endif
+#ifndef STATUS_OBJECT_NAME_COLLISION
+#define STATUS_OBJECT_NAME_COLLISION ((NTSTATUS)0xC0000035L)
+#endif
+
+#ifndef InitializeObjectAttributes
+#define InitializeObjectAttributes(p, n, a, r, s) \
+  do {                                            \
+    (p)->Length                   = sizeof(OBJECT_ATTRIBUTES); \
+    (p)->RootDirectory            = (r);          \
+    (p)->Attributes               = (a);          \
+    (p)->ObjectName               = (n);          \
+    (p)->SecurityDescriptor       = (s);          \
+    (p)->SecurityQualityOfService = nullptr;      \
+  } while (0)
+#endif
+#ifndef FILE_CREATE
+#define FILE_CREATE 0x00000002
+#endif
+#ifndef FILE_OVERWRITE
+#define FILE_OVERWRITE 0x00000004
+#endif
+
+TEST_F(USVFSTest, NtCreateFileExistingVirtualFileReturnsCollisionWithoutCreatingReal)
+{
+  const fs::path targetVirtual = fs::temp_directory_path() / "usvfs_tvfs_collision.txt";
+  boost::system::error_code ec;
+  fs::remove(targetVirtual, ec);
+
+  auto params = defaultUsvfsParams();
+  std::unique_ptr<usvfs::HookContext> ctx(
+      usvfsCreateHookContext(*params, ::GetModuleHandle(nullptr)));
+  ctx->redirectionTable().addFile(targetVirtual, usvfs::RedirectionDataLocal(REAL_FILEA));
+
+  std::wstring ntPath = LR"(\??\)" + targetVirtual.wstring();
+  UNICODE_STRING ustr{};
+  ustr.Buffer        = ntPath.data();
+  ustr.Length        = static_cast<USHORT>(ntPath.size() * sizeof(WCHAR));
+  ustr.MaximumLength = ustr.Length;
+
+  OBJECT_ATTRIBUTES oa{};
+  oa.Length     = sizeof(oa);
+  oa.ObjectName = &ustr;
+  oa.Attributes = OBJ_CASE_INSENSITIVE;
+  IO_STATUS_BLOCK iosb{};
+  HANDLE hFile = INVALID_HANDLE_VALUE;
+
+  const NTSTATUS st = usvfs::hook_NtCreateFile(
+      &hFile, GENERIC_WRITE | SYNCHRONIZE, &oa, &iosb, nullptr, FILE_ATTRIBUTE_NORMAL,
+      FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_CREATE, FILE_SYNCHRONOUS_IO_NONALERT,
+      nullptr, 0);
+  EXPECT_EQ(STATUS_OBJECT_NAME_COLLISION, st);
+  EXPECT_EQ(STATUS_OBJECT_NAME_COLLISION, iosb.Status);
+  EXPECT_FALSE(fs::exists(targetVirtual));
+  if (hFile != INVALID_HANDLE_VALUE && hFile != nullptr) {
+    usvfs::hook_NtClose(hFile);
+  }
+}
+
+TEST_F(USVFSTest, NtQueryAttributesFileConvertsPathNotFoundToNameNotFound)
+{
+  auto params = defaultUsvfsParams();
+  std::unique_ptr<usvfs::HookContext> ctx(
+      usvfsCreateHookContext(*params, ::GetModuleHandle(nullptr)));
+  const std::wstring virtDir = LR"(C:\usvfs_tvfs_virtual_parent)";
+  ctx->redirectionTable().addDirectory(virtDir,
+                                       usvfs::RedirectionDataLocal(REAL_DIRA));
+
+  std::wstring ntMissing = LR"(\??\C:\usvfs_tvfs_virtual_parent\no_such_file.esp)";
+  UNICODE_STRING ustr{};
+  ustr.Buffer        = ntMissing.data();
+  ustr.Length        = static_cast<USHORT>(ntMissing.size() * sizeof(WCHAR));
+  ustr.MaximumLength = ustr.Length;
+
+  OBJECT_ATTRIBUTES oa{};
+  oa.Length     = sizeof(oa);
+  oa.ObjectName = &ustr;
+  oa.Attributes = OBJ_CASE_INSENSITIVE;
+  FILE_BASIC_INFORMATION fbi{};
+  EXPECT_EQ(STATUS_OBJECT_NAME_NOT_FOUND, usvfs::hook_NtQueryAttributesFile(&oa, &fbi));
+}
+
+TEST_F(USVFSTest, NtOpenFileRelativeRootDirectoryAndNtQueryObjectReturnLength)
+{
+  auto params = defaultUsvfsParams();
+  std::unique_ptr<usvfs::HookContext> ctx(
+      usvfsCreateHookContext(*params, ::GetModuleHandle(nullptr)));
+  ctx->redirectionTable().addFile(L"C:\\np.exe", usvfs::RedirectionDataLocal(REAL_FILEA));
+
+  // Open C:\ as a tracked root directory handle and open np.exe relatively.
+  std::wstring rootNt = LR"(\??\C:\)";
+  UNICODE_STRING rootUstr{};
+  rootUstr.Buffer        = rootNt.data();
+  rootUstr.Length        = static_cast<USHORT>(rootNt.size() * sizeof(WCHAR));
+  rootUstr.MaximumLength = rootUstr.Length;
+  OBJECT_ATTRIBUTES rootOa{};
+  InitializeObjectAttributes(&rootOa, &rootUstr, OBJ_CASE_INSENSITIVE, nullptr, nullptr);
+  IO_STATUS_BLOCK iosb{};
+  HANDLE hRoot = INVALID_HANDLE_VALUE;
+  ASSERT_EQ(STATUS_SUCCESS,
+            usvfs::hook_NtOpenFile(&hRoot, FILE_LIST_DIRECTORY | SYNCHRONIZE, &rootOa,
+                                   &iosb, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                   FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT));
+
+  std::wstring relName = L"np.exe";
+  UNICODE_STRING relUstr{};
+  relUstr.Buffer        = relName.data();
+  relUstr.Length        = static_cast<USHORT>(relName.size() * sizeof(WCHAR));
+  relUstr.MaximumLength = relUstr.Length;
+  OBJECT_ATTRIBUTES relOa{};
+  InitializeObjectAttributes(&relOa, &relUstr, OBJ_CASE_INSENSITIVE, hRoot, nullptr);
+  HANDLE hFile = INVALID_HANDLE_VALUE;
+  ASSERT_EQ(STATUS_SUCCESS,
+            usvfs::hook_NtOpenFile(&hFile, FILE_GENERIC_READ | SYNCHRONIZE, &relOa,
+                                   &iosb, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                   FILE_NON_DIRECTORY_FILE |
+                                       FILE_SYNCHRONOUS_IO_NONALERT));
+
+  // Probe ReturnLength with null buffer.
+  ULONG probedLen = 0;
+  const NTSTATUS probeSt = usvfs::hook_NtQueryObject(
+      hFile, ObjectNameInformation, nullptr, 0, &probedLen);
+  EXPECT_EQ(STATUS_INFO_LENGTH_MISMATCH, probeSt);
+  EXPECT_GT(probedLen, sizeof(OBJECT_NAME_INFORMATION));
+
+  // Full query must also populate ReturnLength on STATUS_SUCCESS.
+  std::vector<char> buf(probedLen + 64, 0);
+  ULONG actualLen = 0;
+  ASSERT_EQ(STATUS_SUCCESS,
+            usvfs::hook_NtQueryObject(hFile, ObjectNameInformation, buf.data(),
+                                      static_cast<ULONG>(buf.size()), &actualLen));
+  EXPECT_EQ(probedLen, actualLen);
+
+  // Confirm untracked RootDirectory handle cleanly bypasses rather than crashing/rerouting.
+  HANDLE hRawRoot = ::CreateFileW(
+      L"C:\\Windows", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+      OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+  ASSERT_NE(INVALID_HANDLE_VALUE, hRawRoot);
+  std::wstring notepadRel = L"notepad.exe";
+  UNICODE_STRING npUstr{};
+  npUstr.Buffer        = notepadRel.data();
+  npUstr.Length        = static_cast<USHORT>(notepadRel.size() * sizeof(WCHAR));
+  npUstr.MaximumLength = npUstr.Length;
+  OBJECT_ATTRIBUTES npOa{};
+  InitializeObjectAttributes(&npOa, &npUstr, OBJ_CASE_INSENSITIVE, hRawRoot, nullptr);
+  HANDLE hNotepad = INVALID_HANDLE_VALUE;
+  EXPECT_EQ(STATUS_SUCCESS,
+            usvfs::hook_NtOpenFile(&hNotepad, FILE_GENERIC_READ, &npOa, &iosb,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                   FILE_NON_DIRECTORY_FILE));
+  if (hNotepad != INVALID_HANDLE_VALUE && hNotepad != nullptr) {
+    usvfs::hook_NtClose(hNotepad);
+  }
+  ::CloseHandle(hRawRoot);
+
+  usvfs::hook_NtClose(hFile);
+  usvfs::hook_NtClose(hRoot);
+}
+
+TEST_F(USVFSTest, NtCreateFileOverwriteTruncateExistingSucceeds)
+{
+  const fs::path realFile = fs::temp_directory_path() / "usvfs_tvfs_overwrite.txt";
+  {
+    std::ofstream ofs(realFile.string(), std::ios::binary | std::ios::trunc);
+    ofs << "hello-world-initial-content";
+  }
+
+  auto params = defaultUsvfsParams();
+  std::unique_ptr<usvfs::HookContext> ctx(
+      usvfsCreateHookContext(*params, ::GetModuleHandle(nullptr)));
+
+  std::wstring ntPath = LR"(\??\)" + realFile.wstring();
+  UNICODE_STRING ustr{};
+  ustr.Buffer        = ntPath.data();
+  ustr.Length        = static_cast<USHORT>(ntPath.size() * sizeof(WCHAR));
+  ustr.MaximumLength = ustr.Length;
+
+  OBJECT_ATTRIBUTES oa{};
+  oa.Length     = sizeof(oa);
+  oa.ObjectName = &ustr;
+  oa.Attributes = OBJ_CASE_INSENSITIVE;
+  IO_STATUS_BLOCK iosb{};
+  HANDLE hFile = INVALID_HANDLE_VALUE;
+
+  const NTSTATUS st = usvfs::hook_NtCreateFile(
+      &hFile, GENERIC_WRITE | SYNCHRONIZE, &oa, &iosb, nullptr, FILE_ATTRIBUTE_NORMAL,
+      FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OVERWRITE, FILE_SYNCHRONOUS_IO_NONALERT,
+      nullptr, 0);
+  EXPECT_EQ(STATUS_SUCCESS, st);
+  if (hFile != INVALID_HANDLE_VALUE && hFile != nullptr) {
+    usvfs::hook_NtClose(hFile);
+  }
+  boost::system::error_code ec;
+  fs::remove(realFile, ec);
+}
+
+TEST_F(USVFSTest, MoveFileExWDelayUntilRebootNullDestinationDoesNotCrash)
+{
+  auto params = defaultUsvfsParams();
+  std::unique_ptr<usvfs::HookContext> ctx(
+      usvfsCreateHookContext(*params, ::GetModuleHandle(nullptr)));
+
+  // Use a non-existent path so no persistent reboot rename entry is registered.
+  const wchar_t* missingSrc = L"C:\\usvfs_nonexistent_delay_reboot_file.tmp";
+  EXPECT_FALSE(usvfs::hook_MoveFileExW(missingSrc, nullptr,
+                                       MOVEFILE_DELAY_UNTIL_REBOOT));
+}
+
+TEST_F(USVFSTest, CopyFile2FailIfExistsReturnsHResultFileExists)
+{
+  const fs::path targetVirtual = fs::temp_directory_path() / "usvfs_tvfs_copy2_exists.txt";
+  boost::system::error_code ec;
+  fs::remove(targetVirtual, ec);
+
+  auto params = defaultUsvfsParams();
+  std::unique_ptr<usvfs::HookContext> ctx(
+      usvfsCreateHookContext(*params, ::GetModuleHandle(nullptr)));
+  ctx->redirectionTable().addFile(targetVirtual, usvfs::RedirectionDataLocal(REAL_FILEA));
+
+  COPYFILE2_EXTENDED_PARAMETERS ext{};
+  ext.dwSize      = sizeof(ext);
+  ext.dwCopyFlags = COPY_FILE_FAIL_IF_EXISTS;
+
+  const HRESULT hr =
+      usvfs::hook_CopyFile2(REAL_FILEW, targetVirtual.c_str(), &ext);
+  EXPECT_EQ(HRESULT_FROM_WIN32(ERROR_FILE_EXISTS), hr);
+  EXPECT_FALSE(fs::exists(targetVirtual));
+}
+
+TEST_F(USVFSTest, NullPointerHookGuardsDoNotCrash)
+{
+  auto params = defaultUsvfsParams();
+  std::unique_ptr<usvfs::HookContext> ctx(
+      usvfsCreateHookContext(*params, ::GetModuleHandle(nullptr)));
+
+  EXPECT_EQ(0u, usvfs::hook_GetFullPathNameA(nullptr, 0, nullptr, nullptr));
+  EXPECT_EQ(0u, usvfs::hook_GetFullPathNameW(nullptr, 0, nullptr, nullptr));
+  EXPECT_FALSE(usvfs::hook_MoveFileA(nullptr, nullptr));
+  EXPECT_FALSE(usvfs::hook_MoveFileA("C:\\missing.txt", nullptr));
+  EXPECT_EQ(nullptr, usvfs::hook_LoadLibraryExA(nullptr, nullptr, 0));
+  EXPECT_FALSE(usvfs::hook_SetCurrentDirectoryW(nullptr));
+}
+
+TEST_F(USVFSTest, GetFullPathNameRootedDrivelessUsesVirtualCwdDrive)
+{
+  auto params = defaultUsvfsParams();
+  std::unique_ptr<usvfs::HookContext> ctx(
+      usvfsCreateHookContext(*params, ::GetModuleHandle(nullptr)));
+  ASSERT_TRUE(ctx->processState().currentDirectory().set(LR"(C:\Games\VirtualDir)"));
+
+  WCHAR out[MAX_PATH]{};
+  const DWORD len =
+      usvfs::hook_GetFullPathNameW(LR"(\Windows\notepad.exe)", MAX_PATH, out, nullptr);
+  ASSERT_GT(len, 0u);
+  EXPECT_EQ(std::wstring(LR"(C:\Windows\notepad.exe)"), std::wstring(out, len));
+}
+
+TEST_F(USVFSTest, FindFirstFileExWTrailingSlashSetsErrorFileNotFound)
+{
+  auto params = defaultUsvfsParams();
+  std::unique_ptr<usvfs::HookContext> ctx(
+      usvfsCreateHookContext(*params, ::GetModuleHandle(nullptr)));
+
+  WIN32_FIND_DATAW fd{};
+  ::SetLastError(ERROR_SUCCESS);
+  const HANDLE h = usvfs::hook_FindFirstFileExW(
+      LR"(C:\Windows\)", FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, 0);
+  EXPECT_EQ(INVALID_HANDLE_VALUE, h);
+  EXPECT_EQ(ERROR_FILE_NOT_FOUND, ::GetLastError());
+}
+
+TEST_F(USVFSTest, SetCurrentDirectoryWVirtualizesVirtualOnlyDirectory)
+{
+  const fs::path origCwd = fs::current_path();
+  const fs::path virtDir =
+      fs::temp_directory_path() / "usvfs_tvfs_virtual_only_cwd_dir";
+  boost::system::error_code ec;
+  fs::remove_all(virtDir, ec);
+  ASSERT_FALSE(fs::exists(virtDir));
+
+  auto params = defaultUsvfsParams();
+  std::unique_ptr<usvfs::HookContext> ctx(
+      usvfsCreateHookContext(*params, ::GetModuleHandle(nullptr)));
+  ctx->redirectionTable().addDirectory(virtDir,
+                                       usvfs::RedirectionDataLocal(REAL_DIRA));
+
+  ASSERT_TRUE(usvfs::hook_SetCurrentDirectoryW(virtDir.c_str()));
+  EXPECT_TRUE(ctx->processState().currentDirectory().isVirtualized());
+
+  // Restore original working directory cleanly.
+  ::SetCurrentDirectoryW(origCwd.c_str());
 }
 
 int main(int argc, char** argv)

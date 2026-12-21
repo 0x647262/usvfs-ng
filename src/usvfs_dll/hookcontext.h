@@ -21,6 +21,7 @@ along with usvfs. If not, see <http://www.gnu.org/licenses/>.
 #pragma once
 
 #include "dllimport.h"
+#include "process_hook_state.h"
 #include "redirectiontree.h"
 #include "semaphore.h"
 #include "tree_container.h"
@@ -52,7 +53,6 @@ class HookContext
 public:
   typedef std::unique_ptr<const HookContext, void (*)(const HookContext*)> ConstPtr;
   typedef std::unique_ptr<HookContext, void (*)(HookContext*)> Ptr;
-  typedef unsigned int DataIDT;
 
 public:
   HookContext(const usvfsParameters& params, HMODULE module);
@@ -104,23 +104,18 @@ public:
   std::wstring dllPath() const;
 
   /**
-   * @brief get access to custom data
-   * @note the caller gains write access to the data, independent on the lock on
-   * the context
-   *       as a whole. The caller himself has to ensure thread safety
+   * @brief access strongly-typed, self-synchronized per-process hook state.
+   * Safe to mutate even via ConstPtr; individual registries manage their own locks.
    */
-  template <typename T>
-  T& customData(DataIDT id) const
+  ProcessHookState& processState() const noexcept { return m_ProcessState; }
+
+  /**
+   * @brief lightweight accessor for shutdown/NtClose fast paths that must not
+   * acquire HookContext's lock or trigger SHM reassignment.
+   */
+  static ProcessHookState* tryProcessState() noexcept
   {
-    auto iter = m_CustomData.find(id);
-    if (iter == m_CustomData.end()) {
-      iter = m_CustomData.insert(std::make_pair(id, T())).first;
-    }
-    // std::map is supposed to not invalidate any iterators when elements are
-    // added
-    // so it should be safe to return a pointer here
-    T* res = boost::any_cast<T>(&iter->second);
-    return *res;
+    return s_Instance != nullptr ? &s_Instance->m_ProcessState : nullptr;
   }
 
   void registerProcess(DWORD pid);
@@ -170,7 +165,7 @@ private:
 
   std::vector<std::future<int>> m_Futures;
 
-  mutable std::map<DataIDT, boost::any> m_CustomData;
+  mutable ProcessHookState m_ProcessState;
 
   HMODULE m_DLLModule;
 
@@ -192,39 +187,11 @@ private:
   DWORD m_err;
 };
 
-// declare an identifier that is guaranteed to be unique across the application
-#define DATA_ID(name) static const usvfs::HookContext::DataIDT name = __COUNTER__
-
 // set of macros. These ensure a call context is created but most of all these
 // ensure exceptions are caught.
 
-#define READ_CONTEXT() HookContext::readAccess(__MYFUNC__)
-#define WRITE_CONTEXT() HookContext::writeAccess(__MYFUNC__)
-
-#define HOOK_START_GROUP(group)                                                        \
-  try {                                                                                \
-    HookCallContext callContext(group);
-
-#define HOOK_START                                                                     \
-  try {                                                                                \
-    HookCallContext callContext;
-
-#define HOOK_END                                                                       \
-  }                                                                                    \
-  catch (const std::exception& e)                                                      \
-  {                                                                                    \
-    spdlog::get("usvfs")->error("exception in {0}: {1}", __MYFUNC__, e.what());        \
-    logExtInfo(e);                                                                     \
-  }
-
-#define HOOK_ENDP(param)                                                               \
-  }                                                                                    \
-  catch (const std::exception& e)                                                      \
-  {                                                                                    \
-    spdlog::get("usvfs")->error("exception in {0} ({1}): {2}", __MYFUNC__, param,      \
-                                e.what());                                             \
-    logExtInfo(e);                                                                     \
-  }
+#define READ_CONTEXT() ::usvfs::HookContext::readAccess(__MYFUNC__)
+#define WRITE_CONTEXT() ::usvfs::HookContext::writeAccess(__MYFUNC__)
 
 #define PRE_REALCALL callContext.restoreLastError();
 #define POST_REALCALL callContext.updateLastError();

@@ -6,16 +6,41 @@
 namespace usvfs
 {
 
-DLLEXPORT BOOL WINAPI hook_GetFileAttributesExA(LPCSTR lpFileName,
-                                                GET_FILEEX_INFO_LEVELS fInfoLevelId,
-                                                LPVOID lpFileInformation);
-DLLEXPORT BOOL WINAPI hook_GetFileAttributesExW(LPCWSTR lpFileName,
-                                                GET_FILEEX_INFO_LEVELS fInfoLevelId,
-                                                LPVOID lpFileInformation);
-DLLEXPORT DWORD WINAPI hook_GetFileAttributesA(LPCSTR lpFileName);
-DLLEXPORT DWORD WINAPI hook_GetFileAttributesW(LPCWSTR lpFileName);
-DLLEXPORT DWORD WINAPI hook_SetFileAttributesW(LPCWSTR lpFileName,
-                                               DWORD dwFileAttributes);
+extern decltype(&::GetCurrentDirectoryA) orig_GetCurrentDirectoryA;
+extern decltype(&::GetCurrentDirectoryW) orig_GetCurrentDirectoryW;
+extern decltype(&::SetCurrentDirectoryA) orig_SetCurrentDirectoryA;
+extern decltype(&::SetCurrentDirectoryW) orig_SetCurrentDirectoryW;
+
+extern decltype(&::GetFullPathNameA) orig_GetFullPathNameA;
+extern decltype(&::GetFullPathNameW) orig_GetFullPathNameW;
+
+extern decltype(&::CreateDirectoryW) orig_CreateDirectoryW;
+
+extern decltype(&::MoveFileA) orig_MoveFileA;
+extern decltype(&::MoveFileW) orig_MoveFileW;
+extern decltype(&::MoveFileExA) orig_MoveFileExA;
+extern decltype(&::MoveFileExW) orig_MoveFileExW;
+extern decltype(&::MoveFileWithProgressA) orig_MoveFileWithProgressA;
+extern decltype(&::MoveFileWithProgressW) orig_MoveFileWithProgressW;
+
+extern decltype(&::CopyFileExW) orig_CopyFileExW;
+
+extern decltype(&::LoadLibraryExA) orig_LoadLibraryExA;
+extern decltype(&::LoadLibraryExW) orig_LoadLibraryExW;
+
+extern decltype(&::GetModuleFileNameA) orig_GetModuleFileNameA;
+extern decltype(&::GetModuleFileNameW) orig_GetModuleFileNameW;
+
+extern decltype(&::FindFirstFileExW) orig_FindFirstFileExW;
+
+extern decltype(&::GetPrivateProfileStringA) orig_GetPrivateProfileStringA;
+extern decltype(&::GetPrivateProfileStringW) orig_GetPrivateProfileStringW;
+extern decltype(&::GetPrivateProfileSectionA) orig_GetPrivateProfileSectionA;
+extern decltype(&::GetPrivateProfileSectionW) orig_GetPrivateProfileSectionW;
+extern decltype(&::WritePrivateProfileStringA) orig_WritePrivateProfileStringA;
+extern decltype(&::WritePrivateProfileStringW) orig_WritePrivateProfileStringW;
+
+extern decltype(&::ExitProcess) orig_ExitProcess;
 
 DLLEXPORT DWORD WINAPI hook_GetCurrentDirectoryA(DWORD nBufferLength, LPSTR lpBuffer);
 DLLEXPORT DWORD WINAPI hook_GetCurrentDirectoryW(DWORD nBufferLength, LPWSTR lpBuffer);
@@ -29,9 +54,6 @@ DLLEXPORT DWORD WINAPI hook_GetFullPathNameW(LPCWSTR lpFileName, DWORD nBufferLe
 
 DLLEXPORT BOOL WINAPI hook_CreateDirectoryW(LPCWSTR lpPathName,
                                             LPSECURITY_ATTRIBUTES lpSecurityAttributes);
-DLLEXPORT BOOL WINAPI hook_RemoveDirectoryW(LPCWSTR lpPathName);
-
-DLLEXPORT BOOL WINAPI hook_DeleteFileW(LPCWSTR lpFileName);
 
 DLLEXPORT BOOL WINAPI hook_MoveFileA(LPCSTR lpExistingFileName, LPCSTR lpNewFileName);
 DLLEXPORT BOOL WINAPI hook_MoveFileW(LPCWSTR lpExistingFileName, LPCWSTR lpNewFileName);
@@ -47,7 +69,6 @@ DLLEXPORT BOOL WINAPI hook_MoveFileWithProgressW(LPCWSTR lpExistingFileName,
                                                  LPCWSTR lpNewFileName,
                                                  LPPROGRESS_ROUTINE lpProgressRoutine,
                                                  LPVOID lpData, DWORD dwFlags);
-;
 
 DLLEXPORT BOOL WINAPI hook_CopyFileExW(LPCWSTR lpExistingFileName,
                                        LPCWSTR lpNewFileName,

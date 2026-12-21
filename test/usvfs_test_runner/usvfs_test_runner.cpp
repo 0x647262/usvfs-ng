@@ -86,6 +86,9 @@ TEST(UsvfsTest, basic_ops64_x86)
   EXPECT_EQ(0, spawn(usvfs_test_command("basic", "x86", "ops64")));
 }
 
+// Upstream basic_ntapi_* remains disabled because TestNtApi::copy_file() and
+// TestNtApi::rename_file(allow_copy=true) are unimplemented stubs in test_ntapi.cpp.
+// Active NT hook regressions are covered in tvfs_test and usvfs_stress_test.
 /*
 TEST(UsvfsTest, basic_ntapi_x64)
 {
