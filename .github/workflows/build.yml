@@ -1,173 +1,287 @@
-name: Build USVFS
+name: Build, Test & Package USVFS-NG
 
 on:
   push:
-    branches: [master, dev/cmake]
+    branches: [ng]
     tags:
-      - "*"
+      - "v*"
   pull_request:
-    types: [opened, synchronize, reopened]
+    branches: [ng]
+  workflow_dispatch:
 
-env:
-  VCPKG_BINARY_SOURCES: clear;x-azblob,${{ vars.AZ_BLOB_VCPKG_URL }},${{ secrets.AZ_BLOB_SAS }},readwrite
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
   build:
-    name: Build USVFS
-    strategy:
-      matrix:
-        arch: [x86, x64]
-        config: [Debug, Release]
+    name: Build (${{ matrix.arch }} Release)
     runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, x86]
+
     steps:
-      # set VCPKG Root
-      - name: "Set environmental variables"
-        shell: bash
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure vcpkg environment
+        shell: pwsh
         run: |
-          echo "VCPKG_ROOT=$VCPKG_INSTALLATION_ROOT" >> $GITHUB_ENV
+          $cacheDir = Join-Path $env:GITHUB_WORKSPACE ".vcpkg-cache"
+          New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
+          "VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "VCPKG_DEFAULT_BINARY_CACHE=$cacheDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "VCPKG_BINARY_SOURCES=clear;files,$cacheDir,readwrite" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      # checkout USVFS and vcpkg
-      - uses: actions/checkout@v4
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.vcpkg-cache
+          key: vcpkg-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
+          restore-keys: |
+            vcpkg-${{ runner.os }}-${{ matrix.arch }}-
 
-      # configure
-      - run: cmake --preset vs2022-windows-${{ matrix.arch }} -B build_${{ matrix.arch }} "-DCMAKE_INSTALL_PREFIX=install/${{ matrix.config }}"
+      - name: Configure CMake (${{ matrix.arch }})
+        shell: pwsh
+        run: cmake --preset vs2022-windows-${{ matrix.arch }}
 
-      # build
-      - run: cmake --build build_${{ matrix.arch }} --config ${{ matrix.config }} --target INSTALL
+      - name: Build Release (${{ matrix.arch }})
+        shell: pwsh
+        run: cmake --build --preset vs2022-windows-${{ matrix.arch }} --config Release --target ALL_BUILD --parallel
 
-      # package install
-      - uses: actions/upload-artifact@master
+      - name: Upload drop-in binaries (${{ matrix.arch }})
+        uses: actions/upload-artifact@v4
         with:
-          name: usvfs_${{ matrix.config }}_${{ matrix.arch }}
-          path: ./install/${{ matrix.config }}
-
-      # package test/dlls/etc. for tests
-
-      - uses: actions/upload-artifact@master
-        with:
-          name: usvfs-libs_${{ matrix.config }}_${{ matrix.arch }}
-          path: ./lib
-      - uses: actions/upload-artifact@master
-        with:
-          name: usvfs-bins_${{ matrix.config }}_${{ matrix.arch }}
-          path: ./bin
-      - uses: actions/upload-artifact@master
-        with:
-          name: usvfs-tests_${{ matrix.config }}_${{ matrix.arch }}
-          path: ./test/bin
-
-  # merge x86 / x64 artifacts for tests (root bin/lib and test folder)
-  merge-artifacts-for-tests:
-    runs-on: ubuntu-latest
-    name: Merge Test Artifacts
-    needs: build
-    strategy:
-      matrix:
-        config: [Debug, Release]
-    steps:
-      - name: Merge USVFS libs
-        uses: actions/upload-artifact/merge@v4
-        with:
-          name: usvfs-libs_${{ matrix.config }}
-          pattern: usvfs-libs_${{ matrix.config }}_*
-      - name: Merge USVFS bins
-        uses: actions/upload-artifact/merge@v4
-        with:
-          name: usvfs-bins_${{ matrix.config }}
-          pattern: usvfs-bins_${{ matrix.config }}_*
-      - name: Merge USVFS tests
-        uses: actions/upload-artifact/merge@v4
-        with:
-          name: usvfs-tests_${{ matrix.config }}
-          pattern: usvfs-tests_${{ matrix.config }}_*
-
-  # merge x86 / x64 artifacts (install folder)
-  merge-artifacts-for-release:
-    runs-on: ubuntu-latest
-    name: Merge Install Artifacts
-    needs: build
-    strategy:
-      matrix:
-        config: [Debug, Release]
-    steps:
-      - name: Merge USVFS install
-        uses: actions/upload-artifact/merge@v4
-        with:
-          name: usvfs_${{ matrix.config }}
-          pattern: usvfs_${{ matrix.config }}_*
-
-  test:
-    name: Test USVFS
-    needs: merge-artifacts-for-tests
-    runs-on: windows-2022
-    strategy:
-      matrix:
-        config: [Debug, Release]
-        arch: [x86, x64]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@master
-        with:
-          name: usvfs-libs_${{ matrix.config }}
-          path: ./lib
-      - uses: actions/download-artifact@master
-        with:
-          name: usvfs-bins_${{ matrix.config }}
-          path: ./bin
-      - uses: actions/download-artifact@master
-        with:
-          name: usvfs-tests_${{ matrix.config }}
-          path: ./test/bin
-      - run: ./test/bin/shared_test_${{ matrix.arch }}.exe
-        if: always()
-      - run: ./test/bin/testinject_bin_${{ matrix.arch }}.exe
-        if: always()
-      - run: ./test/bin/thooklib_test_${{ matrix.arch }}.exe
-        if: always()
-      - run: ./test/bin/tinjectlib_test_${{ matrix.arch }}.exe
-        if: always()
-      - run: ./test/bin/tvfs_test_${{ matrix.arch }}.exe
-        if: always()
-      - run: ./test/bin/usvfs_test_runner_${{ matrix.arch }}.exe
-        if: always()
-      - run: ./test/bin/usvfs_global_test_runner_${{ matrix.arch }}.exe
-        if: always()
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: tests-outputs_${{ matrix.config }}_${{ matrix.arch }}
-          path: ./test/temp
-          if-no-files-found: ignore
+          name: usvfs-dropin-${{ matrix.arch }}
+          path: |
+            build/usvfs_${{ matrix.arch }}.dll
+            build/usvfs_proxy_${{ matrix.arch }}.exe
+          if-no-files-found: error
           retention-days: 7
-          overwrite: true
 
-  publish:
-    if: github.ref_type == 'tag'
-    needs: [merge-artifacts-for-release, test]
+      - name: Upload debug symbols (${{ matrix.arch }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: usvfs-symbols-${{ matrix.arch }}
+          path: |
+            build/usvfs_${{ matrix.arch }}.pdb
+            build/usvfs_proxy_${{ matrix.arch }}.pdb
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload test binaries (${{ matrix.arch }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: usvfs-tests-${{ matrix.arch }}
+          path: build/test/bin/*
+          if-no-files-found: error
+          retention-days: 1
+
+  test-and-package:
+    name: Test (18 Suites) & Package Drop-In Zip
+    needs: build
     runs-on: windows-2022
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download drop-in binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: usvfs-dropin-*
+          merge-multiple: true
+          path: build
+
+      - name: Download debug symbols
+        uses: actions/download-artifact@v4
+        with:
+          pattern: usvfs-symbols-*
+          merge-multiple: true
+          path: build/symbols
+
+      - name: Download test binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: usvfs-tests-*
+          merge-multiple: true
+          path: build/test/bin
+
+      - name: Run all 18 test suites (x64 & x86)
+        shell: pwsh
+        run: |
+          $suites = @(
+            'detours_engine_test',
+            'shared_test',
+            'tinjectlib_test',
+            'tvfs_test',
+            'usvfs_core_test',
+            'usvfs_enum_test',
+            'usvfs_global_test_runner',
+            'usvfs_stress_test',
+            'usvfs_test_runner'
+          )
+          $failed = @()
+          foreach ($suite in $suites) {
+            foreach ($arch in @('x64', 'x86')) {
+              $exe = Join-Path $env:GITHUB_WORKSPACE "build/test/bin/${suite}_${arch}.exe"
+              Write-Host "=== Running ${suite}_${arch} ==="
+              & $exe
+              if ($LASTEXITCODE -ne 0) {
+                Write-Error "${suite}_${arch} failed with exit code $LASTEXITCODE"
+                $failed += "${suite}_${arch}"
+              }
+            }
+          }
+          if ($failed.Count -gt 0) {
+            throw "Failed test suites: $($failed -join ', ')"
+          }
+
+      - name: Stage and zip drop-in package & symbols
+        shell: pwsh
+        run: |
+          $shortSha = $env:GITHUB_SHA.Substring(0, 7)
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $label = $env:GITHUB_REF_NAME
+          } else {
+            $label = "ng-$shortSha"
+          }
+
+          $dropinDir  = Join-Path $env:GITHUB_WORKSPACE "dist/dropin"
+          $symbolsDir = Join-Path $env:GITHUB_WORKSPACE "dist/symbols"
+          $outDir     = Join-Path $env:GITHUB_WORKSPACE "dist/out"
+          New-Item -ItemType Directory -Force -Path $dropinDir, (Join-Path $dropinDir "licenses"), $symbolsDir, $outDir | Out-Null
+
+          $binaries = @(
+            'usvfs_x64.dll',
+            'usvfs_x86.dll',
+            'usvfs_proxy_x64.exe',
+            'usvfs_proxy_x86.exe'
+          )
+          foreach ($bin in $binaries) {
+            Copy-Item -Path (Join-Path $env:GITHUB_WORKSPACE "build/$bin") -Destination $dropinDir -Force
+          }
+
+          # Generate SHA-256 checksums for the 4 drop-in binaries
+          $hashLines = foreach ($bin in $binaries) {
+            $h = (Get-FileHash -Path (Join-Path $dropinDir $bin) -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h  $bin"
+          }
+          $hashLines | Set-Content -Path (Join-Path $dropinDir "SHA256SUMS.txt") -Encoding ascii
+          $hashLines | Set-Content -Path (Join-Path $outDir "SHA256SUMS.txt") -Encoding ascii
+
+          # Include licenses for binary redistribution compliance (GPLv3 + third-party notices)
+          Copy-Item -Path (Join-Path $env:GITHUB_WORKSPACE "LICENSE") -Destination $dropinDir -Force
+          foreach ($lic in @('boost.txt', 'detours.txt', 'spdlog.txt')) {
+            Copy-Item -Path (Join-Path $env:GITHUB_WORKSPACE "licenses/$lic") -Destination (Join-Path $dropinDir "licenses") -Force
+          }
+
+          $readmeLines = @(
+            "usvfs-ng Drop-In Replacement ($label, commit $shortSha)",
+            "======================================================",
+            "",
+            "Drop-in C ABI-compatible replacement for Mod Organizer 2's USVFS binaries.",
+            "Update ALL FOUR files together so x64 and x86 processes share the same",
+            "internal SHM layout.",
+            "",
+            "Installation:",
+            "1. Completely close Mod Organizer 2 and any games/tools launched through it.",
+            "2. Back up these 4 existing files in your Mod Organizer 2 directory:",
+            "     - usvfs_x64.dll",
+            "     - usvfs_x86.dll",
+            "     - usvfs_proxy_x64.exe",
+            "     - usvfs_proxy_x86.exe",
+            "   (e.g., rename each to *.bak)",
+            "3. Extract the 4 binaries from this zip into your Mod Organizer 2 directory,",
+            "   replacing the originals.",
+            "4. Launch Mod Organizer 2 normally.",
+            "",
+            "Rollback:",
+            "Close Mod Organizer 2 and restore your 4 *.bak files.",
+            "",
+            "Source: https://github.com/$env:GITHUB_REPOSITORY"
+          )
+          ($readmeLines -join "`r`n") | Set-Content -Path (Join-Path $dropinDir "README-DROPIN.txt") -Encoding utf8
+
+          # Stage PDB debug symbols separately
+          foreach ($pdb in @('usvfs_x64.pdb', 'usvfs_x86.pdb', 'usvfs_proxy_x64.pdb', 'usvfs_proxy_x86.pdb')) {
+            Copy-Item -Path (Join-Path $env:GITHUB_WORKSPACE "build/symbols/$pdb") -Destination $symbolsDir -Force
+          }
+
+          $dropinZip  = Join-Path $outDir "usvfs-ng-dropin-$label.zip"
+          $symbolsZip = Join-Path $outDir "usvfs-ng-symbols-$label.zip"
+          Compress-Archive -Path (Join-Path $dropinDir "*") -DestinationPath $dropinZip -CompressionLevel Optimal -Force
+          Compress-Archive -Path (Join-Path $symbolsDir "*") -DestinationPath $symbolsZip -CompressionLevel Optimal -Force
+
+          Write-Host "Packaged:"
+          Get-Item $dropinZip, $symbolsZip | Select-Object Name, Length | Format-Table -AutoSize
+          "PACKAGE_LABEL=$label" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Upload drop-in zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: usvfs-ng-dropin
+          path: |
+            dist/out/usvfs-ng-dropin-*.zip
+            dist/out/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload debug symbols zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: usvfs-ng-symbols
+          path: dist/out/usvfs-ng-symbols-*.zip
+          if-no-files-found: error
+          retention-days: 30
+
+  publish-release:
+    name: Publish GitHub Release
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    needs: test-and-package
+    runs-on: ubuntu-latest
     permissions:
       contents: write
+
     steps:
-      # USVFS does not use different names for debug and release so we are going to
-      # retrieve both install artifacts and put them under install/ and install/debug/
-
-      - name: Download Release Artifact
-        uses: actions/download-artifact@master
+      - name: Download drop-in package
+        uses: actions/download-artifact@v4
         with:
-          name: usvfs_Release
-          path: ./install
+          name: usvfs-ng-dropin
+          path: release-assets
 
-      - name: Download Debug Artifact
-        uses: actions/download-artifact@master
+      - name: Download debug symbols
+        uses: actions/download-artifact@v4
         with:
-          name: usvfs_Debug
-          path: ./install/debug
+          name: usvfs-ng-symbols
+          path: release-assets
 
-      - name: Create USVFS Base archive
-        run: 7z a usvfs_${{ github.ref_name }}.7z ./install/*
-
-      - name: Publish Release
+      - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release create --draft=false --notes="Release ${{ github.ref_name }}" "${{ github.ref_name }}" ./usvfs_${{ github.ref_name }}.7z
+          TAG: ${{ github.ref_name }}
+        run: |
+          cat > release-notes.md <<'EOF'
+          ## Drop-In Installation (Mod Organizer 2)
+
+          1. Close Mod Organizer 2 and any launched games/tools completely.
+          2. Back up your existing `usvfs_x64.dll`, `usvfs_x86.dll`, `usvfs_proxy_x64.exe`, and `usvfs_proxy_x86.exe`.
+          3. Extract **`usvfs-ng-dropin-*.zip`** into your Mod Organizer 2 root directory (update all 4 binaries together).
+          4. Relaunch Mod Organizer 2.
+
+          ### SHA-256 Checksums
+          ```text
+          EOF
+          cat release-assets/SHA256SUMS.txt >> release-notes.md
+          echo '```' >> release-notes.md
+
+          gh release create "$TAG" release-assets/* \
+            --title "usvfs-ng $TAG" \
+            --notes-file release-notes.md \
+            --generate-notes
