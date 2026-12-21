@@ -18,6 +18,8 @@ GNU General Public License for more details.
 You should have received a copy of the GNU General Public License
 along with usvfs. If not, see <http://www.gnu.org/licenses/>.
 */
+#include <pch.h>
+
 #include <string>
 #include <utility>
 
@@ -30,7 +32,6 @@ along with usvfs. If not, see <http://www.gnu.org/licenses/>.
 #include <formatters.h>
 #include <injectlib.h>
 #include <loghelpers.h>
-#include <pch.h>
 #include <stringcast.h>
 #include <stringutils.h>
 #include <usvfsparametersprivate.h>
@@ -54,20 +55,20 @@ void usvfs::injectProcess(const std::wstring& applicationPath,
   bool proc64      = false;
   bool sameBitness = false;
   {
-    SYSTEM_INFO info;
-    GetSystemInfo(&info);
-    BOOL wow64;
-    IsWow64Process(processHandle, &wow64);
+    BOOL wow64 = FALSE;
+    if (!::IsWow64Process(processHandle, &wow64)) {
+      throw ush::windows_error("IsWow64Process failed for target process");
+    }
+    BOOL selfWow64 = FALSE;
+    if (!::IsWow64Process(::GetCurrentProcess(), &selfWow64)) {
+      throw ush::windows_error("IsWow64Process failed for current process");
+    }
     if (wow64) {
       // process is running under wow64 so it has to be a 32bit process running on 64bit
       // windows
-      proc64 = false;
-      BOOL temp;
-      IsWow64Process(GetCurrentProcess(), &temp);
-      sameBitness = temp == TRUE;
+      proc64      = false;
+      sameBitness = selfWow64 == TRUE;
     } else {
-      BOOL selfWow64;
-      IsWow64Process(GetCurrentProcess(), &selfWow64);
       if (selfWow64) {
         // WE are a 32 bit process running on 64bit windows. the other process isn't, so
         // its 64bit
@@ -149,12 +150,13 @@ void usvfs::injectProcess(const std::wstring& applicationPath,
       spdlog::get("usvfs")->info("using usvfs proxy: {}",
                                  ush::string_cast<std::string>(preferedExe.wstring()));
     // need to use proxy aplication to inject
-    auto proxyProcess =
-        std::move(wide::createProcess(exePath.wstring())
-                      .arg(L"--instance")
-                      .arg(ush::string_cast<std::wstring>(parameters.instanceName))
-                      .arg(L"--pid")
-                      .arg(GetProcessId(processHandle)));
+    const std::wstring quotedInstance =
+        L"\"" + ush::string_cast<std::wstring>(parameters.instanceName) + L"\"";
+    auto proxyProcess = std::move(wide::createProcess(exePath.wstring())
+                                      .arg(L"--instance")
+                                      .arg(quotedInstance)
+                                      .arg(L"--pid")
+                                      .arg(GetProcessId(processHandle)));
 
     if (threadHandle != INVALID_HANDLE_VALUE) {
       proxyProcess.arg("--tid").arg(GetThreadId(threadHandle));
@@ -169,6 +171,23 @@ void usvfs::injectProcess(const std::wstring& applicationPath,
       // wait for proxy completion. this shouldn't take long, 15 seconds is very
       // generous
       switch (WaitForSingleObject(result.processInfo.hProcess, 15000)) {
+      case WAIT_OBJECT_0: {
+        DWORD exitCode = 1;
+        if (!::GetExitCodeProcess(result.processInfo.hProcess, &exitCode)) {
+          USVFS_THROW_EXCEPTION(
+              unknown_error()
+              << ex_msg(std::string("failed to query proxy exit code"))
+              << ex_win_errcode(::GetLastError()));
+        }
+        if (exitCode != 0) {
+          USVFS_THROW_EXCEPTION(
+              unknown_error()
+              << ex_msg(std::string("proxy exited with non-zero code ") +
+                        std::to_string(exitCode))
+              << ex_win_errcode(exitCode));
+        }
+        spdlog::get("usvfs")->debug("proxy run successful");
+      } break;
       case WAIT_TIMEOUT: {
         spdlog::get("usvfs")->debug("proxy timeout");
         TerminateProcess(result.processInfo.hProcess, 1);
@@ -176,16 +195,18 @@ void usvfs::injectProcess(const std::wstring& applicationPath,
                               << ex_msg(std::string("proxy didn't complete in time")));
       } break;
       case WAIT_FAILED: {
+        const DWORD waitErr = ::GetLastError();
         spdlog::get("usvfs")->debug("proxy wait failed");
         TerminateProcess(result.processInfo.hProcess, 1);
         USVFS_THROW_EXCEPTION(unknown_error()
                               << ex_msg(
                                      std::string("failed to wait for proxy completion"))
-                              << ex_win_errcode(result.errorCode));
+                              << ex_win_errcode(waitErr));
       } break;
       default: {
-        spdlog::get("usvfs")->debug("proxy run successful");
-        // nop
+        USVFS_THROW_EXCEPTION(unknown_error()
+                              << ex_msg(std::string("unexpected proxy wait result"))
+                              << ex_win_errcode(::GetLastError()));
       } break;
       }
     }

@@ -20,7 +20,6 @@ along with usvfs. If not, see <http://www.gnu.org/licenses/>.
 */
 
 #include "pch.h"
-#include <../usvfs_dll/hookcontext.h>
 #include <Psapi.h>
 #include <WinUser.h>
 #include <boost/algorithm/string/predicate.hpp>
@@ -32,6 +31,7 @@ along with usvfs. If not, see <http://www.gnu.org/licenses/>.
 #include <shmlogger.h>
 #include <spdlog/spdlog.h>
 #include <usvfsparameters.h>
+#include <usvfsparametersprivate.h>
 #include <winapi.h>
 
 namespace bi  = boost::interprocess;
@@ -76,19 +76,20 @@ static void exceptionDialog(int line, int num, ...)
   va_list args;
   va_start(args, num);
 
-  std::wstring wstr;
-  WCHAR buf[256];
-  wstr.append(L"Unhandled USVFS proxy exception (line ");
-  wsprintf(buf, L"%d): ", line);
-  wstr.append(buf);
+  std::wstring wstr = L"Unhandled USVFS proxy exception (line ";
+  wstr.append(std::to_wstring(line));
+  wstr.append(L"): ");
   for (int i = 0; i < num; i++) {
-    wsprintf(buf, L"%S", va_arg(args, const char*));
-    if (i < num - 1)
-      wsprintf(buf, L", ");
-    wstr.append(buf);
+    const char* part = va_arg(args, const char*);
+    if (part != nullptr) {
+      wstr.append(usvfs::shared::string_cast<std::wstring>(part));
+    }
+    if (i < num - 1) {
+      wstr.append(L", ");
+    }
   }
 
-  MessageBox(NULL, wstr.data(), NULL, MB_OK);
+  MessageBoxW(NULL, wstr.c_str(), NULL, MB_OK);
 
   va_end(args);
 }
@@ -156,10 +157,35 @@ int main(int argc, char** argv)
     boost::filesystem::path p(winapi::wide::getModuleFileName(nullptr));
 
     if (executable.empty()) {
-      HANDLE processHandle = OpenProcess(PROCESS_ALL_ACCESS, FALSE, pid);
-      HANDLE threadHandle  = INVALID_HANDLE_VALUE;
+      constexpr DWORD kProcessAccess = PROCESS_VM_OPERATION | PROCESS_VM_WRITE |
+                                       PROCESS_VM_READ | PROCESS_QUERY_INFORMATION |
+                                       PROCESS_CREATE_THREAD | SYNCHRONIZE;
+      HANDLE processHandle = OpenProcess(kProcessAccess, FALSE, pid);
+      ON_BLOCK_EXIT([processHandle]() {
+        if (processHandle != nullptr) {
+          CloseHandle(processHandle);
+        }
+      });
+      if (processHandle == nullptr) {
+        logger->error("failed to open process {}: {}", pid, GetLastError());
+        return 1;
+      }
+
+      HANDLE threadHandle = INVALID_HANDLE_VALUE;
       if (tid != 0) {
-        threadHandle = OpenThread(THREAD_ALL_ACCESS, FALSE, tid);
+        constexpr DWORD kThreadAccess = THREAD_GET_CONTEXT | THREAD_SET_CONTEXT |
+                                        THREAD_SUSPEND_RESUME |
+                                        THREAD_QUERY_INFORMATION;
+        threadHandle = OpenThread(kThreadAccess, FALSE, tid);
+      }
+      ON_BLOCK_EXIT([threadHandle]() {
+        if (threadHandle != nullptr && threadHandle != INVALID_HANDLE_VALUE) {
+          CloseHandle(threadHandle);
+        }
+      });
+      if (tid != 0 && threadHandle == nullptr) {
+        logger->error("failed to open thread {}: {}", tid, GetLastError());
+        return 1;
       }
 
       BOOL blacklisted = FALSE;
@@ -217,5 +243,6 @@ int main(int argc, char** argv)
     } catch (const std::exception&) {
       logger->critical(e.what());
     }
+    return 1;
   }
 }
