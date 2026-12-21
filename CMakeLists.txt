@@ -31,6 +31,7 @@ else()
     set(ARCH_POSTFIX _x64)
 endif()
 
+add_subdirectory(src/usvfs_core)
 add_subdirectory(src/shared)
 
 add_subdirectory(src/thooklib)
