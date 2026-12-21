@@ -72,3 +72,14 @@ foreach(directory ${directories})
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
     )
 endforeach()
+
+# Serialize tests that share the global "usvfs" SHMLogger kernel object name.
+foreach(shm_log_test
+    tvfs_test_x64 tvfs_test_x86
+    usvfs_global_test_runner_x64 usvfs_global_test_runner_x86
+    usvfs_stress_test_x64 usvfs_stress_test_x86
+    usvfs_test_runner_x64 usvfs_test_runner_x86)
+    if(TEST ${shm_log_test})
+        set_tests_properties(${shm_log_test} PROPERTIES RESOURCE_LOCK usvfs_shm_log)
+    endif()
+endforeach()

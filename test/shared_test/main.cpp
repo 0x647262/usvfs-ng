@@ -1,9 +1,11 @@
+#include <atomic>
 #include <boost/interprocess/containers/string.hpp>
 #include <boost/interprocess/shared_memory_object.hpp>
 #include <boost/predef.h>
 #include <gtest/gtest.h>
 #include <logfmt.h>
 #include <shared_memory.h>
+#include <shmlogger.h>
 #include <spdlog/sinks/stdout_sinks.h>
 #include <unicode_case.h>
 #include <wildcard.h>
@@ -19,8 +21,37 @@ using namespace usvfs::shared;
 
 using namespace boost::interprocess;
 
-static const char g_SHMName[] = "treetest_shm";
-static const char TreeName[]  = "treetest_tree";
+namespace
+{
+
+struct UniqueShmGuard
+{
+  std::string baseName;
+
+  explicit UniqueShmGuard(const char* prefix = "treetest_shm")
+  {
+    static std::atomic<uint32_t> counter{0};
+    baseName = std::string(prefix) + "_" + std::to_string(::GetCurrentProcessId()) +
+               "_" + std::to_string(counter.fetch_add(1, std::memory_order_relaxed));
+    cleanup();
+  }
+
+  ~UniqueShmGuard() { cleanup(); }
+
+  const char* c_str() const noexcept { return baseName.c_str(); }
+  operator const std::string&() const noexcept { return baseName; }
+
+  void cleanup() const noexcept
+  {
+    shared_memory_object::remove(baseName.c_str());
+    for (int i = 1; i <= 16; ++i) {
+      const std::string grown = baseName + "_" + std::to_string(i);
+      shared_memory_object::remove(grown.c_str());
+    }
+  }
+};
+
+}  // namespace
 
 typedef DirectoryTree<int> TreeType;
 typedef TreeContainer<TreeType> ContainerType;
@@ -196,8 +227,8 @@ TEST(WildcardTest, DosWildcardsAndNonAscii)
 
 TEST(DirectoryTreeTest, NonAsciiCaseInsensitiveLookup)
 {
-  shared_memory_object::remove(g_SHMName);
-  ContainerType tree(g_SHMName, 64 * 1024);
+  UniqueShmGuard shm;
+  ContainerType tree(shm, 64 * 1024);
 
   const std::string ubungUpper = reinterpret_cast<const char*>(u8"\u00DCbung.esp");
   const std::string ubungLower = reinterpret_cast<const char*>(u8"\u00FCbung.esp");
@@ -300,8 +331,9 @@ TEST(LogfmtTest, FormattingSanitizationAndHookPassthrough)
 
 TEST(DirectoryTreeTest, SimpleTreeInit)
 {
+  UniqueShmGuard shm;
   EXPECT_NO_THROW({
-    ContainerType tree(g_SHMName, 4096);
+    ContainerType tree(shm, 4096);
     TreeType::NodePtrT p = tree.addFile(R"(C:\temp\test.txt)", 42, false);
     EXPECT_NE(TreeType::NodePtrT(), p);
   });
@@ -309,8 +341,8 @@ TEST(DirectoryTreeTest, SimpleTreeInit)
 
 TEST(DirectoryTreeTest, FindNode)
 {
-  shared_memory_object::remove(g_SHMName);
-  ContainerType tree(g_SHMName, 64 * 1024);
+  UniqueShmGuard shm;
+  ContainerType tree(shm, 64 * 1024);
   EXPECT_NE(nullptr, tree.addFile(R"(C:\temp\bla)", 0x42, 0, false));
 
   EXPECT_NE(nullptr, tree->findNode(R"(C:\temp)").get());
@@ -334,8 +366,8 @@ struct TestVisitor
 
 TEST(DirectoryTreeTest, VisitPath)
 {
-  shared_memory_object::remove(g_SHMName);
-  ContainerType tree(g_SHMName, 64 * 1024);
+  UniqueShmGuard shm;
+  ContainerType tree(shm, 64 * 1024);
   EXPECT_NE(nullptr, tree.addFile(R"(C:\temp\bla)", 1, 0x40, false));
 
   TestVisitor visitor;
@@ -350,9 +382,9 @@ TEST(DirectoryTreeTest, VisitPath)
 
 TEST(DirectoryTreeTest, WildCardFind)
 {
-  shared_memory_object::remove(g_SHMName);
+  UniqueShmGuard shm;
   EXPECT_NO_THROW({
-    ContainerType tree(g_SHMName, 64 * 1024);
+    ContainerType tree(shm, 64 * 1024);
 
     EXPECT_NE(nullptr, tree.addFile(R"(C:\temp)", 1, FLAG_DIRECTORY, false));
     EXPECT_NE(nullptr, tree.addFile(R"(C:\temp\abc)", 1, 0, false));
@@ -377,8 +409,9 @@ TEST(DirectoryTreeTest, WildCardFind)
 
 TEST(DirectoryTreeTest, SHMAllocation)
 {
+  UniqueShmGuard shm;
   EXPECT_NO_THROW({
-    ContainerType create(g_SHMName, 64 * 1024);
+    ContainerType create(shm, 64 * 1024);
 
     {  // creation
       create.addFile(R"(C:\temp\abc)", 1, false);
@@ -387,7 +420,7 @@ TEST(DirectoryTreeTest, SHMAllocation)
     }
 
     {  // access
-      ContainerType access(g_SHMName, 64 * 1024);
+      ContainerType access(shm, 64 * 1024);
       EXPECT_NE(nullptr, access.get());
       std::vector<TreeType::NodePtrT> res = access->find(R"(C:\temp\*)");
       EXPECT_EQ(3, res.size());  // matches the three files
@@ -398,9 +431,10 @@ TEST(DirectoryTreeTest, SHMAllocation)
 
 TEST(DirectoryTreeTest, SHMAllocationError)
 {
+  UniqueShmGuard shm;
   EXPECT_NO_THROW({
     try {
-      ContainerType tree(g_SHMName, 4096);
+      ContainerType tree(shm, 4096);
       int c = 0;
       for (char i = 'a'; i <= 'z'; ++i) {
         for (char j = 'a'; j <= 'z'; ++j) {
@@ -421,9 +455,10 @@ TEST(DirectoryTreeTest, SHMAllocationError)
 
 TEST(DirectoryTreeTest, SHMAllocationErrorComplex)
 {
+  UniqueShmGuard shm;
   EXPECT_NO_THROW({
     try {
-      ComplexContainerType tree(g_SHMName, 4096);
+      ComplexContainerType tree(shm, 4096);
       SHMString str = tree.create("gaga");
       for (char i = 'a'; i <= 'z'; ++i) {
         for (char j = 'a'; j <= 'z'; ++j) {
@@ -446,8 +481,8 @@ TEST(DirectoryTreeTest, SHMAllocationErrorComplex)
 
 TEST(DirectoryTreeTest, LazyLeafNodeMapAndNoDuplicateKey)
 {
-  shared_memory_object::remove(g_SHMName);
-  ContainerType tree(g_SHMName, 64 * 1024);
+  UniqueShmGuard shm;
+  ContainerType tree(shm, 64 * 1024);
 
   auto leaf = tree.addFile(R"(C:\temp\dir\leaf.txt)", 7, 0, true);
   ASSERT_NE(nullptr, leaf.get());
@@ -468,8 +503,8 @@ TEST(DirectoryTreeTest, LazyLeafNodeMapAndNoDuplicateKey)
 
 TEST(DirectoryTreeTest, InternedPrefixesSurviveSHMGrowth)
 {
-  shared_memory_object::remove(g_SHMName);
-  ContainerType tree(g_SHMName, 4096);
+  UniqueShmGuard shm;
+  ContainerType tree(shm, 4096);
 
   const uint32_t p0 = tree.internPrefix(R"(C:\Mods\ModA\textures\)");
   const uint32_t p1 = tree.internPrefix(R"(C:\Mods\ModB\meshes\)");
@@ -498,6 +533,78 @@ TEST(DirectoryTreeTest, InternedPrefixesSurviveSHMGrowth)
   for (size_t i = 0; i < expected.size(); ++i) {
     EXPECT_EQ(expected[i], tree.prefixAt(static_cast<uint32_t>(i)));
   }
+}
+
+TEST(ShmLogChannelTest, RingOverflowEmitsLogfmtDropNotice)
+{
+  UniqueShmGuard shm("shmlog_overflow");
+  usvfs::detail::ShmLogChannel channel;
+  channel.create(shm.baseName);
+
+  constexpr size_t kCap   = usvfs::detail::ShmLogRingBuffer::kCapacity;
+  constexpr size_t kExtra = 6;
+  for (size_t i = 0; i < kCap + kExtra; ++i) {
+    const std::string line =
+        "level=info logger=usvfs msg=\"entry_" + std::to_string(i) + "\"";
+    ASSERT_TRUE(channel.push(line.data(), line.size()));
+  }
+
+  std::vector<std::string> popped;
+  char buf[usvfs::detail::ShmLogRingBuffer::kSlotSize]{};
+  while (channel.tryPop(buf, sizeof(buf))) {
+    popped.emplace_back(buf);
+  }
+
+  ASSERT_FALSE(popped.empty());
+  EXPECT_EQ("level=warn logger=usvfs msg=\"debug messages dropped\" dropped=6",
+            popped.front());
+  EXPECT_EQ(kCap + 1, popped.size());
+  EXPECT_EQ("level=info logger=usvfs msg=\"entry_" + std::to_string(kExtra) + "\"",
+            popped[1]);
+  EXPECT_EQ("level=info logger=usvfs msg=\"entry_" +
+                std::to_string(kCap + kExtra - 1) + "\"",
+            popped.back());
+}
+
+TEST(ShmLogChannelTest, LongMessageTruncatedSafelyToSlotBoundary)
+{
+  UniqueShmGuard shm("shmlog_trunc");
+  usvfs::detail::ShmLogChannel channel;
+  channel.create(shm.baseName);
+
+  std::string raw = "level=info logger=usvfs msg=\"";
+  while (raw.size() < 640) {
+    raw += "C:\\\\mods\\\\\xC3\xA9_path\\\\";
+  }
+  raw += '"';
+
+  char truncated[sizeof(usvfs::detail::ShmLogSlot::data)]{};
+  const size_t n =
+      usvfs::log::truncateLogfmtLine(raw, sizeof(truncated), truncated);
+  ASSERT_LE(n, sizeof(usvfs::detail::ShmLogSlot::data));
+  ASSERT_TRUE(channel.push(truncated, n));
+
+  char out[usvfs::detail::ShmLogRingBuffer::kSlotSize]{};
+  ASSERT_TRUE(channel.tryPop(out, sizeof(out)));
+  const std::string popped(out);
+  EXPECT_LE(popped.size(), sizeof(usvfs::detail::ShmLogSlot::data));
+  ASSERT_FALSE(popped.empty());
+  EXPECT_EQ('"', popped.back());
+
+  // Verify quotes remain balanced and closing quote is not escaped.
+  int unescapedQuotes = 0;
+  int backslashes     = 0;
+  for (char ch : popped) {
+    if (ch == '\\') {
+      ++backslashes;
+      continue;
+    }
+    if (ch == '"' && (backslashes % 2) == 0) {
+      ++unescapedQuotes;
+    }
+    backslashes = 0;
+  }
+  EXPECT_EQ(2, unescapedQuotes);
 }
 
 int main(int argc, char** argv)

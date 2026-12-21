@@ -176,6 +176,63 @@ inline void trimTrailingSlashIfNeeded(std::wstring_view originalInput,
   }
 }
 
+struct CommandLineToken
+{
+  size_t tokenStart{0};
+  size_t tokenLength{0};
+  size_t endIndex{0};
+  bool wasQuoted{false};
+  bool unterminatedQuote{false};
+};
+
+// Pure C++20 extractor for the leading executable token in a Win32 command line.
+// Handles leading whitespace, quoted paths with escaped quotes, unterminated
+// quotes, unquoted tokens, empty strings, and trailing arguments.
+constexpr CommandLineToken
+extractCommandLineToken(std::wstring_view cmdLine) noexcept
+{
+  CommandLineToken out;
+  size_t start = 0;
+  while (start < cmdLine.size() &&
+         (cmdLine[start] == L' ' || cmdLine[start] == L'\t')) {
+    ++start;
+  }
+  if (start >= cmdLine.size()) {
+    out.tokenStart = start;
+    out.endIndex   = start;
+    return out;
+  }
+
+  if (cmdLine[start] == L'"') {
+    out.wasQuoted  = true;
+    out.tokenStart = start + 1;
+    size_t scan    = out.tokenStart;
+    int escaped    = 0;
+    while (scan < cmdLine.size() && (cmdLine[scan] != L'"' || escaped % 2 != 0)) {
+      escaped = (cmdLine[scan] == L'\\') ? (escaped + 1) : 0;
+      ++scan;
+    }
+    out.tokenLength = scan - out.tokenStart;
+    if (scan < cmdLine.size() && cmdLine[scan] == L'"') {
+      out.endIndex          = scan + 1;
+      out.unterminatedQuote = false;
+    } else {
+      out.endIndex          = scan;
+      out.unterminatedQuote = true;
+    }
+    return out;
+  }
+
+  out.tokenStart = start;
+  size_t scan    = start;
+  while (scan < cmdLine.size() && cmdLine[scan] != L' ' && cmdLine[scan] != L'\t') {
+    ++scan;
+  }
+  out.tokenLength = scan - start;
+  out.endIndex    = scan;
+  return out;
+}
+
 // Pure lexical path canonicalizer (no filesystem syscalls, no Boost dependency).
 // Returns true when a DOS/NT path requires lexical canonicalization
 // (forward slashes, dot/dotdot segments, interior double backslashes, or

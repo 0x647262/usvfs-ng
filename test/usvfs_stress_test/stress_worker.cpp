@@ -12,6 +12,7 @@
 #include <spdlog/spdlog.h>
 
 #include <directory_tree.h>
+#include <shmlogger.h>
 #include <tree_container.h>
 #include <windows_sane.h>
 
@@ -387,6 +388,49 @@ int runShmGrowReaderMode(const std::wstring& shmName,
   return (badValues.load() == 0 && seenHits.load() > 0 && tailVal == 3199) ? 0 : 31;
 }
 
+int runHoldLogMutexMode(const std::wstring& shmName, const std::wstring& eventName)
+{
+  HANDLE hReady = ::OpenEventW(EVENT_MODIFY_STATE, FALSE, eventName.c_str());
+  if (hReady == nullptr) {
+    return 40;
+  }
+
+  const std::wstring mutexName = L"Local\\usvfs_log_mutex_" + shmName;
+  HANDLE hMutex = ::OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, FALSE,
+                               mutexName.c_str());
+  if (hMutex == nullptr) {
+    ::CloseHandle(hReady);
+    return 41;
+  }
+
+  const DWORD wr = ::WaitForSingleObject(hMutex, 5000);
+  if (wr != WAIT_OBJECT_0 && wr != WAIT_ABANDONED) {
+    ::CloseHandle(hMutex);
+    ::CloseHandle(hReady);
+    return 42;
+  }
+
+  const std::wstring mappingName = L"Local\\usvfs_log_shm_" + shmName;
+  HANDLE hMap = ::OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, mappingName.c_str());
+  if (hMap != nullptr) {
+    auto* ring = static_cast<usvfs::detail::ShmLogRingBuffer*>(::MapViewOfFile(
+        hMap, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(usvfs::detail::ShmLogRingBuffer)));
+    if (ring != nullptr) {
+      ring->header.head  = 999999u;
+      ring->header.count = 999999u;
+      ::UnmapViewOfFile(ring);
+    }
+    ::CloseHandle(hMap);
+  }
+
+  ::SetEvent(hReady);
+  ::Sleep(30000);
+  ::ReleaseMutex(hMutex);
+  ::CloseHandle(hMutex);
+  ::CloseHandle(hReady);
+  return 0;
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv)
@@ -399,6 +443,10 @@ int wmain(int argc, wchar_t** argv)
   if (mode == L"hold-read-lock") {
     return runHoldReadLockMode(getArgValue(argc, argv, L"--shm="),
                                getArgValue(argc, argv, L"--event="));
+  }
+  if (mode == L"hold-log-mutex") {
+    return runHoldLogMutexMode(getArgValue(argc, argv, L"--shm="),
+                               getArgValue(argc, argv, L"--ready-event="));
   }
   if (mode == L"storm") {
     return runStormMode(getArgValue(argc, argv, L"--mount="));

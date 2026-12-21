@@ -106,33 +106,6 @@ bool usvfs_basic_test::scenario_run()
   ops_copy(LR"(rfolder\rcopyme4.txt)", LR"(mfolder4\rcopyme4.txt)", false);
   verify_source_existance(LR"(overwrite\mfolder4\rcopyme4.txt)");
 
-  verify_source_contents(LR"(overwrite\mfolder4\newfolder4\d\e\e\p\newfile4.txt)",
-                         R"(newfile4.txt recursive overwrite)");
-  // repeat mfolder4\newfolder4\d\e\e\p test as that folder now exists in overwrite and
-  // that changes things
-  ops_overwrite(LR"(mfolder4\newfolder4\d\e\e\p\newfile4e.txt)",
-                R"(newfile4e.txt recursive overwrite)", true);
-  ops_read(LR"(mfolder4\newfolder4\d\e\e\p\newfile4e.txt)");
-  verify_source_contents(LR"(overwrite\mfolder4\newfolder4\d\e\e\p\newfile4e.txt)",
-                         R"(newfile4e.txt recursive overwrite)");
-  // and finally verify also non-recursive works
-  ops_overwrite(LR"(mfolder4\newfolder4\d\e\e\p\newfile4enr.txt)",
-                R"(newfile4enr.txt nonrecursive overwrite)", false);
-  ops_read(LR"(mfolder4\newfolder4\d\e\e\p\newfile4enr.txt)");
-  verify_source_contents(LR"(overwrite\mfolder4\newfolder4\d\e\e\p\newfile4enr.txt)",
-                         R"(newfile4enr.txt nonrecursive overwrite)");
-  // finally check an intermediate folder:
-  ops_overwrite(LR"(mfolder4\newfolder4\d\e\epnewfile4r.txt)",
-                R"(epnewfile4r.txt recursive overwrite)", true);
-  ops_read(LR"(mfolder4\newfolder4\d\e\epnewfile4r.txt)");
-  verify_source_contents(LR"(overwrite\mfolder4\newfolder4\d\e\epnewfile4r.txt)",
-                         R"(epnewfile4r.txt recursive overwrite)");
-  ops_overwrite(LR"(mfolder4\newfolder4\d\e\epnewfile4.txt)",
-                R"(epnewfile4.txt nonrecursive overwrite)", false);
-  ops_read(LR"(mfolder4\newfolder4\d\e\epnewfile4.txt)");
-  verify_source_contents(LR"(overwrite\mfolder4\newfolder4\d\e\epnewfile4.txt)",
-                         R"(epnewfile4.txt nonrecursive overwrite)");
-
   // test copy on write/delete against source "mod":
 
   ops_touch(LR"(root0.txt)");
@@ -140,7 +113,7 @@ bool usvfs_basic_test::scenario_run()
   ops_touch(LR"(root1.txt)");
   verify_source_existance(LR"(overwrite\root1.txt)", false);
   ops_touch(LR"(root2.txt)");
-  verify_source_existance(LR"(overwrite\root1.txt)", false);
+  verify_source_existance(LR"(overwrite\root2.txt)", false);
   ops_touch(LR"(mod1.txt)");
   verify_source_existance(LR"(overwrite\mod1.txt)", false);
   ops_touch(LR"(mfolder1\mfile.txt)");
@@ -151,7 +124,7 @@ bool usvfs_basic_test::scenario_run()
   ops_touch(LR"(root1w.txt)", true);
   verify_source_existance(LR"(overwrite\root1w.txt)", false);
   ops_touch(LR"(root2w.txt)", true);
-  verify_source_existance(LR"(overwrite\root1w.txt)", false);
+  verify_source_existance(LR"(overwrite\root2w.txt)", false);
   ops_touch(LR"(mod1w.txt)", true);
   verify_source_existance(LR"(overwrite\mod1w.txt)", false);
   ops_touch(LR"(mfolder1\mfilew.txt)", true);

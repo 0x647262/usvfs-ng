@@ -472,7 +472,7 @@ bool usvfs_test_base::postmortem_check()
     if (!winapi::ex::wide::fileExists((m_o.fixture / source_gold).c_str(), &is_dir) ||
         !is_dir) {
       fprintf(log, "  ERROR: fixtures golden source does not exist: %s\n",
-              mount_gold.string().c_str());
+              source_gold.string().c_str());
       return false;
     }
     if (!winapi::ex::wide::fileExists(gold_output.c_str(), &is_dir) || is_dir) {
@@ -966,7 +966,8 @@ bool usvfs_test_base::verify_contents(const path& file, const char* contents)
   while (real_sz && isspace(real_contents[real_sz - 1]))
     --real_sz;
 
-  return sz == real_sz && memcmp(contents, real_contents.data(), sz);
+  // Returns true on mismatch so callers throw via `if (verify_contents(...))`.
+  return sz != real_sz || (sz > 0 && memcmp(contents, real_contents.data(), sz) != 0);
 }
 
 void usvfs_test_base::verify_mount_existance(const path& rel_path, bool exists,

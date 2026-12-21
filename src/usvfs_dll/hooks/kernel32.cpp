@@ -593,36 +593,33 @@ BOOL WINAPI usvfs::hook_CreateProcessInternalW(
           auto context = READ_CONTEXT();
 
           if (RerouteW::interestingPath(lpCommandLine)) {
-            if (*lpCommandLine == L'"') {
-              // Scan to matching unescaped quote or NUL without mutating lpCommandLine.
-              LPCWSTR scan = lpCommandLine + 1;
-              int escaped  = 0;
-              while (*scan && (*scan != L'"' || escaped % 2 != 0)) {
-                escaped = (*scan == L'\\') ? (escaped + 1) : 0;
-                ++scan;
-              }
-              if (*scan == L'"') {
-                const std::wstring cmdToken(
-                    static_cast<LPCWSTR>(lpCommandLine + 1),
-                    static_cast<size_t>(scan - (lpCommandLine + 1)));
+            const std::wstring_view cmdView(lpCommandLine);
+            const core::CommandLineToken tok = core::extractCommandLineToken(cmdView);
+            if (tok.wasQuoted) {
+              if (!tok.unterminatedQuote) {
+                const std::wstring cmdToken(cmdView.substr(tok.tokenStart,
+                                                           tok.tokenLength));
                 cmdReroute = RerouteW::create(context, callContext, cmdToken.c_str());
-                cend       = const_cast<LPWSTR>(scan + 1);
+                cend       = lpCommandLine + tok.endIndex;
               }
-            } else {
-              LPCWSTR scan = lpCommandLine;
-              while (*scan) {
-                while (*scan && *scan != L' ') {
-                  ++scan;
-                }
+            } else if (tok.tokenLength > 0) {
+              LPCWSTR tokenBase = lpCommandLine + tok.tokenStart;
+              LPCWSTR scan      = lpCommandLine + tok.endIndex;
+              while (true) {
                 const std::wstring cmdToken(
-                    static_cast<LPCWSTR>(lpCommandLine),
-                    static_cast<size_t>(scan - lpCommandLine));
+                    tokenBase, static_cast<size_t>(scan - tokenBase));
                 cmdReroute = RerouteW::create(context, callContext, cmdToken.c_str());
                 if (cmdReroute.wasRerouted() || pathIsFile(cmdReroute.fileName())) {
                   cend = const_cast<LPWSTR>(scan);
                   break;
                 }
                 while (*scan == L' ') {
+                  ++scan;
+                }
+                if (!*scan) {
+                  break;
+                }
+                while (*scan && *scan != L' ') {
                   ++scan;
                 }
               }

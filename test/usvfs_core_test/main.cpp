@@ -322,3 +322,52 @@ TEST(VfsPathPolicyTest, TrailingSpacesAndDotsStrippedOnlyForNonVerbatimPaths)
   EXPECT_EQ(uc::canonicalizeLexical(LR"(\??\C:\game\bar..\leaf.)"),
             LR"(C:\game\bar..\leaf.)");
 }
+
+TEST(VfsPathPolicyTest, ExtractCommandLineTokenHandlesQuotedUnquotedAndEdgeCases)
+{
+  {
+    const auto t = uc::extractCommandLineToken(L"");
+    EXPECT_EQ(0u, t.tokenLength);
+    EXPECT_FALSE(t.wasQuoted);
+    EXPECT_FALSE(t.unterminatedQuote);
+  }
+  {
+    const auto t = uc::extractCommandLineToken(L"   \t  ");
+    EXPECT_EQ(0u, t.tokenLength);
+    EXPECT_FALSE(t.wasQuoted);
+  }
+  {
+    const std::wstring_view cmd = LR"("C:\Program Files\Game\app.exe" -arg1 "val")";
+    const auto t                = uc::extractCommandLineToken(cmd);
+    EXPECT_TRUE(t.wasQuoted);
+    EXPECT_FALSE(t.unterminatedQuote);
+    EXPECT_EQ(cmd.substr(t.tokenStart, t.tokenLength),
+              LR"(C:\Program Files\Game\app.exe)");
+    EXPECT_EQ(cmd.substr(t.endIndex), LR"( -arg1 "val")");
+  }
+  {
+    const std::wstring_view cmd = LR"(  "C:\Games\app\"1.exe" --flag)";
+    const auto t                = uc::extractCommandLineToken(cmd);
+    EXPECT_TRUE(t.wasQuoted);
+    EXPECT_FALSE(t.unterminatedQuote);
+    EXPECT_EQ(cmd.substr(t.tokenStart, t.tokenLength), LR"(C:\Games\app\"1.exe)");
+    EXPECT_EQ(cmd.substr(t.endIndex), LR"( --flag)");
+  }
+  {
+    const std::wstring_view cmd = LR"("C:\Games\unterminated.exe --flag)";
+    const auto t                = uc::extractCommandLineToken(cmd);
+    EXPECT_TRUE(t.wasQuoted);
+    EXPECT_TRUE(t.unterminatedQuote);
+    EXPECT_EQ(cmd.substr(t.tokenStart, t.tokenLength),
+              LR"(C:\Games\unterminated.exe --flag)");
+    EXPECT_EQ(cmd.size(), t.endIndex);
+  }
+  {
+    const std::wstring_view cmd = LR"(  C:\Games\app.exe -windowed)";
+    const auto t                = uc::extractCommandLineToken(cmd);
+    EXPECT_FALSE(t.wasQuoted);
+    EXPECT_FALSE(t.unterminatedQuote);
+    EXPECT_EQ(cmd.substr(t.tokenStart, t.tokenLength), LR"(C:\Games\app.exe)");
+    EXPECT_EQ(cmd.substr(t.endIndex), LR"( -windowed)");
+  }
+}

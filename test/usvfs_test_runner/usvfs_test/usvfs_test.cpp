@@ -163,7 +163,7 @@ int wmain(int argc, wchar_t* argv[])
     } else if (wcscmp(argv[ai], L"-temp") == 0) {
       if (!verify_args_exist(L"-temp", 1, ai, argc))
         return 1;
-      options.mount = argv[++ai];
+      options.temp = argv[++ai];
     } else if (wcscmp(argv[ai], L"-mount") == 0) {
       if (!verify_args_exist(L"-mount", 1, ai, argc))
         return 1;

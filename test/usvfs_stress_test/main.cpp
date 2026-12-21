@@ -14,6 +14,7 @@
 #include <test_helpers.h>
 
 #include <directory_tree.h>
+#include <shmlogger.h>
 #include <tree_container.h>
 #include <usvfs.h>
 #include <usvfsparameters.h>
@@ -384,6 +385,49 @@ TEST(UsvfsStressTest, CrossProcessDeadReaderSlotReclamation)
   writerThread.join();
 
   EXPECT_EQ(writtenVal.load(), 789);
+}
+
+TEST(UsvfsStressTest, ShmLogChannelAbandonedMutexAndCorruptHeaderRecovery)
+{
+  const std::string tag = uniqueTag("usvfs_log_recover");
+  usvfs::detail::ShmLogChannel channel;
+  channel.create(tag);
+
+  const char seed[] = "level=info logger=usvfs msg=\"seed\"";
+  ASSERT_TRUE(channel.push(seed, sizeof(seed) - 1));
+
+  const std::wstring eventName =
+      L"Local\\usvfs_stress_log_ready_" + std::wstring(tag.begin(), tag.end());
+  HANDLE hReady = ::CreateEventW(nullptr, TRUE, FALSE, eventName.c_str());
+  ASSERT_NE(hReady, nullptr);
+
+  const std::wstring worker = workerExePath();
+  std::wstring cmd = L"\"" + worker + L"\" --mode=hold-log-mutex --shm=" +
+                     std::wstring(tag.begin(), tag.end()) + L" --ready-event=" +
+                     eventName;
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  ASSERT_TRUE(::CreateProcessW(worker.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0,
+                               nullptr, nullptr, &si, &pi));
+
+  const DWORD readyRes = ::WaitForSingleObject(hReady, 10000);
+  ASSERT_EQ(readyRes, WAIT_OBJECT_0) << "hold-log-mutex worker failed to signal";
+
+  // Brutally terminate worker while it holds Local\usvfs_log_mutex_<tag> and
+  // after it corrupted header.head / header.count to 999999.
+  ASSERT_TRUE(::TerminateProcess(pi.hProcess, 9));
+  ASSERT_EQ(::WaitForSingleObject(pi.hProcess, 5000), WAIT_OBJECT_0);
+  ::CloseHandle(pi.hThread);
+  ::CloseHandle(pi.hProcess);
+  ::CloseHandle(hReady);
+
+  const char afterMsg[] = "level=info logger=usvfs msg=\"recovered\"";
+  ASSERT_TRUE(channel.push(afterMsg, sizeof(afterMsg) - 1));
+
+  char buf[usvfs::detail::ShmLogRingBuffer::kSlotSize]{};
+  ASSERT_TRUE(channel.tryPop(buf, sizeof(buf)));
+  EXPECT_STREQ(afterMsg, buf);
 }
 
 int main(int argc, char* argv[])
